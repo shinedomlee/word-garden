@@ -5,6 +5,7 @@ import { setVoiceLang } from './lib/audio'
 import { streak } from './lib/stats'
 import { addDays } from './lib/util'
 import { Icon, useNow, useSettings } from './ui'
+import { useSync } from './sync'
 import { Today } from './screens/Today'
 import { Session } from './screens/Session'
 import { Garden } from './screens/Garden'
@@ -27,6 +28,24 @@ const NAV: { route: Route; label: string; icon: string }[] = [
   { route: 'progress', label: 'Progress', icon: 'chart' },
   { route: 'settings', label: 'Settings', icon: 'sliders' },
 ]
+
+/** Sync state in the top bar; opens Settings. Hidden when there is no Notion server. */
+function NotionChip({ onOpen }: { onOpen: () => void }) {
+  const { server, link, otherWorkspace, status } = useSync()
+  if (server.kind !== 'signed_in' && server.kind !== 'signed_out') return null
+  const [label, tone] =
+    server.kind === 'signed_out' ? ['Connect Notion', '']
+    : !link || otherWorkspace ? ['Choose a Notion database', 'sun']
+    : status.state === 'running' ? ['Syncing…', 'green']
+    : status.state === 'error' ? ['Sync problem', 'bad']
+    : ['Synced', 'green']
+  return (
+    <button type="button" className={`chip notion-chip ${tone}`} onClick={onOpen} aria-label={`Notion: ${label}`} title={status.state === 'error' ? status.message : undefined}>
+      <Icon name={status.state === 'running' ? 'sync' : 'cloud'} className={`sm${status.state === 'running' ? ' spin' : ''}`} />
+      <span className="nc-label">{label}</span>
+    </button>
+  )
+}
 
 export function App() {
   const [route, setRoute] = useState<Route>(routeFromHash)
@@ -63,6 +82,7 @@ export function App() {
         <span className="logo"><Icon name="leaf" />Word Garden</span>
         <span className="spacer" />
         {days > 0 && <span className="chip sun"><Icon name="flame" className="sm" />{days}-day streak</span>}
+        <NotionChip onOpen={() => go('settings')} />
         <span className="avatar" role="img" aria-label={settings?.learner ?? 'Learner'}>{(settings?.learner ?? 'C').slice(0, 1).toUpperCase()}</span>
       </header>
       <nav className="rail" aria-label="Sections">

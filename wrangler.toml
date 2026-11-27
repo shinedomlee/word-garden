@@ -1,0 +1,4 @@
+# Cloudflare Pages project. Deploy with: npm run deploy
+name = "word-garden"
+pages_build_output_dir = "dist"
+compatibility_date = "2026-09-01"

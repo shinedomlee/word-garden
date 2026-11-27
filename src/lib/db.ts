@@ -19,6 +19,11 @@ import { addDays, cardIdFor, DAY, deviceName, startOfDay, uid } from './util'
 import { planSession, type Plan } from './session'
 
 interface KV { key: string; value: unknown }
+/**
+ * Which Notion row holds each word. version is the word's updatedAt (ms) when it last matched the row;
+ * deleted marks a word removed on this device whose row still has to go to the Notion trash.
+ */
+export interface SyncRec { wordId: string; pageId: string; version: number; deleted?: boolean }
 interface Lookup { word: string; data: LookupResult | null; simple: Sense[]; at: Date }
 
 class WordGardenDB extends Dexie {
@@ -27,6 +32,7 @@ class WordGardenDB extends Dexie {
   reviews!: EntityTable<ReviewRec, 'id'>
   kv!: EntityTable<KV, 'key'>
   lookups!: EntityTable<Lookup, 'word'>
+  sync!: EntityTable<SyncRec, 'wordId'>
 
   constructor() {
     super('word-garden')
@@ -37,10 +43,23 @@ class WordGardenDB extends Dexie {
       kv: 'key',
       lookups: 'word',
     })
+    this.version(2).stores({ sync: 'wordId' })
   }
 }
 
 export const db = new WordGardenDB()
+
+/* ---------- change notices (Notion sync listens) ---------- */
+
+const listeners = new Set<() => void>()
+/** Run cb after words or cards change on this device. Returns an unsubscribe function. */
+export function onLocalChange(cb: () => void): () => void {
+  listeners.add(cb)
+  return () => listeners.delete(cb)
+}
+export function notifyChange(): void {
+  for (const cb of listeners) cb()
+}
 
 /* ---------- settings ---------- */
 
@@ -75,19 +94,25 @@ export async function addWord(draft: WordDraft, status: WordStatus = 'active'): 
     await db.words.add(word)
     await db.cards.bulkAdd(cards)
   })
+  notifyChange()
   return id
 }
 
 export async function updateWord(id: string, patch: Partial<Word>): Promise<void> {
   await db.words.update(id, { ...patch, updatedAt: new Date() })
+  notifyChange()
 }
 
 export async function deleteWord(id: string): Promise<void> {
-  await db.transaction('rw', db.words, db.cards, db.reviews, async () => {
+  await db.transaction('rw', [db.words, db.cards, db.reviews, db.sync], async () => {
     await db.words.delete(id)
     await db.cards.where('wordId').equals(id).delete()
     await db.reviews.where('wordId').equals(id).delete()
+    // Its Notion row goes to the Notion trash at the next sync.
+    const rec = await db.sync.get(id)
+    if (rec) await db.sync.put({ ...rec, deleted: true })
   })
+  notifyChange()
 }
 
 export async function findWordByText(text: string): Promise<Word | undefined> {
@@ -102,6 +127,7 @@ export async function introduceWord(wordId: string, checkDir: Direction | null, 
     await db.words.update(wordId, { introducedAt: now, updatedAt: now })
     for (const d of DIRECTIONS) await db.cards.update(cardIdFor(wordId, d), { dueAt: d === checkDir ? now : tomorrow })
   })
+  notifyChange()
 }
 
 /* ---------- answers ---------- */
@@ -123,7 +149,7 @@ export interface AnswerInput {
 export async function recordAnswer(a: AnswerInput): Promise<CardRec> {
   const s = await getScheduler((await getSettings()).targetRecall)
   const now = a.now ?? new Date()
-  return db.transaction('rw', db.cards, db.reviews, async () => {
+  const saved = await db.transaction('rw', db.words, db.cards, db.reviews, async () => {
     const card = await db.cards.get(a.cardId)
     if (!card) throw new Error('This card no longer exists.')
     let next = card
@@ -131,6 +157,8 @@ export async function recordAnswer(a: AnswerInput): Promise<CardRec> {
       const f = reviewCard(s, reviveFsrsCard(card.fsrs), a.grade, now)
       next = { ...card, fsrs: f, dueAt: new Date(f.dueAt as Date), strengthDays: strengthDays(s, f), reps: f.reps, lapses: f.lapses }
       await db.cards.put(next)
+      // The word's updatedAt is its version for Notion sync, so a new schedule counts as a change.
+      await db.words.update(card.wordId, { updatedAt: now })
     }
     await db.reviews.add({
       id: uid(),
@@ -150,6 +178,8 @@ export async function recordAnswer(a: AnswerInput): Promise<CardRec> {
     })
     return next
   })
+  if (a.graded) notifyChange()
+  return saved
 }
 
 /* ---------- today's plan ---------- */
@@ -211,11 +241,12 @@ export async function importData(json: string): Promise<{ words: number; reviews
     await db.reviews.bulkAdd(reviews)
     await db.kv.put({ key: 'settings', value: mergeSettings(data.settings) })
   })
+  notifyChange()
   return { words: words.length, reviews: reviews.length }
 }
 
 export async function eraseEverything(): Promise<void> {
-  await db.transaction('rw', [db.words, db.cards, db.reviews, db.kv, db.lookups], async () => {
-    await Promise.all([db.words.clear(), db.cards.clear(), db.reviews.clear(), db.kv.clear(), db.lookups.clear()])
+  await db.transaction('rw', [db.words, db.cards, db.reviews, db.kv, db.lookups, db.sync], async () => {
+    await Promise.all([db.words.clear(), db.cards.clear(), db.reviews.clear(), db.kv.clear(), db.lookups.clear(), db.sync.clear()])
   })
 }

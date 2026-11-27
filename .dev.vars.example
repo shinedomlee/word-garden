@@ -1,0 +1,6 @@
+# Copy this file to .dev.vars for local development (npm run dev:api). Never commit .dev.vars.
+# From your Notion public integration (notion.so/profile/integrations → your integration → Configuration):
+NOTION_CLIENT_ID=
+NOTION_CLIENT_SECRET=
+# Any long random string, for example the output of: openssl rand -base64 32
+SESSION_SECRET=

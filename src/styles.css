@@ -42,7 +42,7 @@ h1, h2, h3 { margin: 0; font-weight: 700; line-height: 1.2; }
 .topbar { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; padding: 10px 18px; border-bottom: 1px solid var(--line); background: var(--surface); }
 .logo { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 18px; color: var(--accent-ink); }
 .spacer { flex: 1; }
-.avatar { width: 34px; height: 34px; border-radius: 50%; background: var(--accent); color: var(--on-accent); display: grid; place-items: center; font-weight: 700; }
+.avatar { flex: none; width: 34px; height: 34px; border-radius: 50%; background: var(--accent); color: var(--on-accent); display: grid; place-items: center; font-weight: 700; }
 .rail { grid-row: 2; grid-column: 1; display: flex; flex-direction: column; gap: 4px; padding: 12px 8px; border-right: 1px solid var(--line); background: var(--surface); }
 .rail button { display: grid; justify-items: center; gap: 3px; padding: 9px 4px; border-radius: 12px; border: 0; background: none; color: var(--muted); font-weight: 700; font-size: 12px; cursor: pointer; position: relative; }
 .rail button:hover { color: var(--ink); }
@@ -96,6 +96,21 @@ h1, h2, h3 { margin: 0; font-weight: 700; line-height: 1.2; }
 .chip { display: inline-flex; align-items: center; gap: 6px; font-weight: 700; font-size: 12.5px; padding: 3px 10px; border-radius: 999px; background: var(--surface-2); color: var(--ink-2); white-space: nowrap; }
 .chip.green { background: var(--accent-soft); color: var(--accent-ink); }
 .chip.sun { background: var(--sun-soft); color: var(--sun); }
+.chip.bad { background: var(--bad-soft); color: var(--bad); }
+button.chip { border: 0; cursor: pointer; font-family: inherit; }
+.topbar .notion-chip { display: inline-flex; }
+@media (max-width: 720px) { .topbar .notion-chip .nc-label { display: none; } .topbar .notion-chip { padding: 6px 9px; } }
+@keyframes spin { to { transform: rotate(360deg); } }
+.ic.spin { animation: spin 1.1s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .ic.spin { animation: none; } }
+/* Notion account */
+.notion a:not(.btn) { color: var(--accent-ink); font-weight: 700; }
+.notion code { font-size: 13px; background: var(--surface-2); padding: 1px 5px; border-radius: 5px; }
+.account { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+.acct-pic { width: 38px; height: 38px; border-radius: 50%; object-fit: cover; background: var(--surface-2); display: grid; place-items: center; font-size: 19px; font-weight: 700; flex: none; }
+.acct-text { display: grid; flex: 1 1 180px; min-width: 0; overflow-wrap: anywhere; }
+.sync-line { display: flex; align-items: center; gap: 8px; font-size: 15px; color: var(--ink-2); }
+.sync-line.bad { color: var(--bad); }
 .notice { background: var(--sun-soft); border-radius: 14px; padding: 12px 16px; display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
 .notice.green { background: var(--accent-soft); }
 

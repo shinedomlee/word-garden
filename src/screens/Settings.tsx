@@ -4,9 +4,12 @@ import { speak } from '../lib/audio'
 import { DIRECTION_LABEL, DIRECTIONS, type Settings } from '../lib/types'
 import { dayKey } from '../lib/util'
 import { ConfirmButton, useToast } from '../ui'
+import { useSync } from '../sync'
+import { NotionPanel } from './NotionPanel'
 
 export function SettingsScreen({ settings }: { settings: Settings }) {
   const toast = useToast()
+  const { link } = useSync()
   const file = useRef<HTMLInputElement>(null)
   const [persisted, setPersisted] = useState<boolean | null>(null)
   const [learner, setLearner] = useState(settings.learner)
@@ -105,16 +108,18 @@ export function SettingsScreen({ settings }: { settings: Settings }) {
         </div>
       </div>
 
+      <NotionPanel settings={settings} />
+
       <h2 className="h2">Your data</h2>
       <div className="card">
-        <p className="sub">In this version everything is stored on this device only. Notion sync arrives in phase 2, so save a backup now and then.</p>
+        <p className="sub">{link ? 'Words and their schedules are on this device and in Notion. The answer history (for streaks and progress charts) stays on this device, so a backup still helps.' : 'Without Notion, everything is stored on this device only, so save a backup now and then.'}</p>
         {persisted === false && <p className="help">This browser may clear the data if the app goes unused for a while. On iPad, add Word Garden to the Home Screen to keep it.</p>}
         <div className="row">
           <button type="button" className="btn" onClick={() => void doExport()}>Save a backup</button>
           <button type="button" className="btn" onClick={() => file.current?.click()}>Restore from a backup</button>
           <input ref={file} type="file" accept="application/json,.json" hidden onChange={e => { const f = e.target.files?.[0]; if (f) void doImport(f); e.target.value = '' }} />
         </div>
-        <p className="help">Restoring replaces every word and answer on this device with the ones in the file.</p>
+        <p className="help">Restoring replaces every word and answer on this device with the ones in the file.{link ? ' Erasing clears this device only; the Notion database keeps its copy.' : ''}</p>
         <div className="row"><ConfirmButton label="Erase everything" confirmLabel="Erase all words and history" onConfirm={() => void eraseEverything().then(() => toast('Everything was erased.'))} /></div>
       </div>
     </section>

@@ -26,6 +26,9 @@ export function addDays(d: Date, n: number): Date {
   x.setDate(x.getDate() + n)
   return x
 }
+/** "1 answer", "2 answers" */
+export const count = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`
+
 /** Local calendar date as YYYY-MM-DD. */
 export function dayKey(d: Date): string {
   const m = String(d.getMonth() + 1).padStart(2, '0')
@@ -72,10 +75,3 @@ export function shuffle<T>(items: T[], rand: () => number = Math.random): T[] {
 }
 
 export const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-
-/** Replace the word (and simple inflections) in a sentence with a blank. Returns null if absent. */
-export function clozeOf(sentence: string, word: string): string | null {
-  const re = new RegExp(`\\b${escapeRegExp(word)}(s|es|d|ed|ing|er|ers|est|ly)?\\b`, 'i')
-  if (!re.test(sentence)) return null
-  return sentence.replace(new RegExp(re.source, 'gi'), '_____')
-}

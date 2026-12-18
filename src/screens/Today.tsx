@@ -1,9 +1,13 @@
 import { useLiveQuery } from 'dexie-react-hooks'
-import { buildTodayPlan, db, saveSettings } from '../lib/db'
+import { buildTodayPlan, db, getPomodoro, saveSettings } from '../lib/db'
 import { unlockAudio } from '../lib/audio'
-import { isDueToday, stageOf, STAGES } from '../lib/stats'
+import { stageOf, STAGES } from '../lib/stats'
+import { canResume, goalLeft, goalText, goalTimeText, minutesDone, tally, waitingText, workText } from '../lib/pomodoro'
 import { DIRECTION_LABEL, type Settings } from '../lib/types'
-import { Icon, useDoneToday, useNow } from '../ui'
+import { allMetText, CHECKPOINT_LABEL, type Forecast } from '../lib/forecast'
+import { dayKey } from '../lib/util'
+import { Icon, useDoneToday, useNow, type Streak } from '../ui'
+import { useForecast } from '../useForecast'
 import type { Route } from '../App'
 
 function greeting(d: Date) {
@@ -15,24 +19,24 @@ const isIpadSafari = () =>
   (/iPad/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1)) &&
   !(navigator as Navigator & { standalone?: boolean }).standalone
 
-export function Today({ settings, streakDays, inboxCount, onStart, onGo }: { settings: Settings; streakDays: number; inboxCount: number; onStart: () => void; onGo: (r: Route) => void }) {
+export function Today({ settings, streak, inboxCount, onStart, onGo }: { settings: Settings; streak?: Streak; inboxCount: number; onStart: () => void; onGo: (r: Route) => void }) {
   const now = useNow()
   const doneToday = useDoneToday(now)
   const words = useLiveQuery(() => db.words.toArray(), [])
   const cards = useLiveQuery(() => db.cards.toArray(), [])
-  const today = useLiveQuery(() => buildTodayPlan(), [words, cards, settings])
+  const today = useLiveQuery(() => buildTodayPlan(), [words, cards, settings, dayKey(now)])
+  const left = useLiveQuery(getPomodoro, [])
+  /** A pomodoro the app was closed on, to go on with today. */
+  const open = left && left.ops.length > 0 && canResume(left, now) ? left : null
+  const forecast = useForecast(words, cards, settings, now, doneToday)
 
-  if (!words || !cards) return null
-  const plan = today?.plan
+  if (!words || !cards || left === undefined || !today) return null
+  const { goal } = today.plan
   const active = words.filter(w => w.status === 'active')
-  const due = active.filter(w => isDueToday(w, cards, settings, now, doneToday))
+  const wordOf = new Map(words.map(w => [w.id, w.word]))
   const counts = [0, 1, 2, 3, 4].map(s => active.filter(w => stageOf(w, cards, settings) === s).length)
   const recentWords = words.slice().sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime()).slice(0, 4)
-  const nextDir = (wordId: string) => {
-    const c = cards.filter(x => x.wordId === wordId && settings.directions[x.direction]).sort((a, b) => a.dueAt.getTime() - b.dueAt.getTime())[0]
-    return c ? DIRECTION_LABEL[c.direction] : ''
-  }
-  const steps = plan?.steps.length ?? 0
+  const toDo = goalLeft(goal) > 0
 
   return (
     <section className="scr" aria-label="Today">
@@ -55,28 +59,36 @@ export function Today({ settings, streakDays, inboxCount, onStart, onGo }: { set
           <p className="sub">Add the first words Chris has met in books, lessons or conversation.</p>
           <button type="button" className="btn primary" onClick={() => onGo('add')}>Add words</button>
         </div>
+      ) : open ? (
+        <div className="card hero-card">
+          <div>
+            <p className="label">Not finished yet</p>
+            <p className="big">{minutesDone(open)} of {open.minutes} minutes done</p>
+            <p className="sub">{workText(tally(open.ops))} so far. Finish this pomodoro today to save it.</p>
+          </div>
+          <button type="button" className="btn primary lg" onClick={() => { unlockAudio(); onStart() }}>
+            Continue your pomodoro<Icon name="arrow" />
+          </button>
+        </div>
       ) : (
         <div className="card hero-card">
           <div>
-            <p className="label">Today's practice</p>
-            {steps > 0 ? (
+            <p className="label">Today's goal</p>
+            {toDo ? (
               <>
-                <p className="big">
-                  {plan!.newWords.length > 0 && `${plan!.newWords.length} new ${plan!.newWords.length === 1 ? 'word' : 'words'}`}
-                  {plan!.newWords.length > 0 && plan!.reviewCount > 0 && ' · '}
-                  {plan!.reviewCount > 0 && `${plan!.reviewCount} ${plan!.reviewCount === 1 ? 'review' : 'reviews'}`}
-                </p>
-                <p className="sub">About {plan!.minutes} {plan!.minutes === 1 ? 'minute' : 'minutes'}.{plan!.dueCount > plan!.reviewCount && ` ${plan!.dueCount - plan!.reviewCount} more wait for tomorrow.`}</p>
+                <p className="big">{goalText(goal)}</p>
+                <p className="sub">{goalTimeText(goal, settings.sessionMinutes)}{goal.done > 0 && !streak?.today && ' Finish the goal to count today in your streak.'}</p>
               </>
             ) : (
               <>
                 <p className="big">All done for today</p>
-                <p className="sub">{streakDays > 0 ? `${streakDays}-day streak. ` : ''}New reviews appear tomorrow.</p>
+                <p className="sub">{streak?.days ? `${streak.days}-day streak. ` : ''}New reviews appear tomorrow.</p>
               </>
             )}
+            {goal.waiting > 0 && <p className="sub">{waitingText(goal)}</p>}
           </div>
-          <button type="button" className="btn primary lg" disabled={steps === 0} onClick={() => { unlockAudio(); onStart() }}>
-            Start practice<Icon name="arrow" />
+          <button type="button" className="btn primary lg" disabled={!toDo} onClick={() => { unlockAudio(); onStart() }}>
+            Start a {settings.sessionMinutes}-minute pomodoro<Icon name="arrow" />
           </button>
         </div>
       )}
@@ -92,12 +104,12 @@ export function Today({ settings, streakDays, inboxCount, onStart, onGo }: { set
         <div className="two">
           <div className="card">
             <p className="label"><Icon name="drop" className="sm sun-ic" />Needs water</p>
-            {due.length === 0 ? (
-              <p className="sub">Nothing is due. Every word is watered.</p>
+            {goal.due.length === 0 ? (
+              <p className="sub">{goal.waiting > 0 ? 'Nothing else is due today.' : 'Nothing is due. Every word is watered.'}</p>
             ) : (
               <ul className="list">
-                {due.slice(0, 6).map(w => <li key={w.id}><b>{w.word}</b><span>{nextDir(w.id)}</span></li>)}
-                {due.length > 6 && <li><span>and {due.length - 6} more</span></li>}
+                {goal.due.slice(0, 6).map(c => <li key={c.id}><b>{wordOf.get(c.wordId)}</b><span>{DIRECTION_LABEL[c.direction]}</span></li>)}
+                {goal.due.length > 6 && <li><span>and {goal.due.length - 6} more</span></li>}
               </ul>
             )}
           </div>
@@ -119,8 +131,33 @@ export function Today({ settings, streakDays, inboxCount, onStart, onGo }: { set
           <ul className="legend">
             {counts.map((c, s) => <li key={s}><i className={`sw s${s}`} style={s === 0 ? { background: 'var(--g0-line)', border: 0 } : undefined} />{STAGES[s]} <b>{c}</b></li>)}
           </ul>
+          <MasteryForecast forecast={forecast} now={now} settings={settings} />
         </div>
       )}
     </section>
+  )
+}
+
+/** Where the garden is heading if practice keeps going every day. */
+function MasteryForecast({ forecast, now, settings }: { forecast: Forecast | null | undefined; now: Date; settings: Settings }) {
+  if (forecast === null) return null
+  return (
+    <div className="forecast">
+      <p className="label">Forecast: words Mastered after…</p>
+      {forecast === undefined ? <p className="help">Working out the forecast…</p> : (
+        <>
+          <ul className="fc">
+            {forecast.mastered.map(m => {
+              const pct = `${Math.round(m.share * 100)}%`
+              return <li key={m.day} aria-label={`${pct} of words Mastered after ${CHECKPOINT_LABEL[m.day]}`}><b>{pct}</b><span>{CHECKPOINT_LABEL[m.day]}</span></li>
+            })}
+          </ul>
+          <p className="help">
+            {allMetText(forecast, now, settings.newPerDay)} This assumes {settings.learner} finishes every day's goal and remembers as
+            well as the schedule expects. It is a guide, not a promise: a slip can send a Mastered word back a stage or more.
+          </p>
+        </>
+      )}
+    </div>
   )
 }

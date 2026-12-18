@@ -1,19 +1,24 @@
-import type { CardRec, Direction, ReviewRec, Settings, SlipKind, Word } from './types'
+import type { CardRec, Direction, GoalDays, ReviewRec, Settings, SlipKind, Word } from './types'
 import { addDays, dayKey, endOfDay, startOfDay } from './util'
 
 export type Stage = 0 | 1 | 2 | 3 | 4
 export const STAGES = ['Seed', 'Sprout', 'Growing', 'Strong', 'Mastered'] as const
 export const STAGE_HINT = ['not met yet', 'under 3 days', '3–21 days', '21–90 days', '90+ days'] as const
 
-/** A word's stage is its weakest enabled direction, measured in days until recall drops to 90%. */
+/**
+ * A word's stage is its weakest enabled direction, measured in days until recall drops to 90%.
+ * A Use-it card not asked yet (Use it may be turned on long after a word was learned) does not pull
+ * the stage down, but the word is not Mastered until it has been asked.
+ */
 export function stageOf(word: Word, cards: CardRec[], settings: Settings): Stage {
   if (!word.introducedAt) return 0
   const own = cards.filter(c => c.wordId === word.id && settings.directions[c.direction])
-  if (own.length === 0) return 1
-  const min = Math.min(...own.map(c => c.strengthDays))
+  const counted = own.filter(c => !(c.direction === 'use' && c.reps === 0))
+  if (counted.length === 0) return 1
+  const min = Math.min(...counted.map(c => c.strengthDays))
   if (min < 3) return 1
   if (min < 21) return 2
-  if (min < 90) return 3
+  if (min < 90 || counted.length < own.length) return 3
   return 4
 }
 
@@ -26,9 +31,14 @@ export function isDueToday(word: Word, cards: CardRec[], settings: Settings, now
 
 const gradedOnly = (reviews: ReviewRec[]) => reviews.filter(r => r.graded)
 
-/** Consecutive days with practice, counting back from today (or yesterday if today has none yet). */
-export function streak(reviews: ReviewRec[], now: Date): number {
-  const days = new Set(gradedOnly(reviews).map(r => dayKey(r.at)))
+/** The days that count for the streak: those whose whole goal was done; before daily goals, those with any practice. */
+export function countedDays(reviews: ReviewRec[], goals: GoalDays | null): Set<string> {
+  const practiced = gradedOnly(reviews).map(r => dayKey(r.at))
+  return new Set(goals ? [...practiced.filter(d => d < goals.since), ...goals.days] : practiced)
+}
+
+/** Consecutive counted days, back from today (or yesterday while today does not count yet). */
+export function streak(days: Set<string>, now: Date): number {
   let d = startOfDay(now)
   if (!days.has(dayKey(d))) d = addDays(d, -1)
   let n = 0

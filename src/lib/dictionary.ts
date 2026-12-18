@@ -9,6 +9,16 @@ export interface LookupResult {
   license: string
 }
 
+/**
+ * Spellings to try, most likely first: "february" → "February" → as typed ("NASA").
+ * Wiktionary titles are case-sensitive, so months, days and names only exist capitalized.
+ */
+export function spellings(word: string): string[] {
+  const w = word.trim()
+  const lower = w.toLowerCase()
+  return [...new Set([lower, lower.charAt(0).toUpperCase() + lower.slice(1), w])].filter(Boolean)
+}
+
 /* ---------- Free Dictionary API (Wiktionary data) ---------- */
 
 interface FdPhonetic { text?: string; audio?: string }
@@ -48,10 +58,15 @@ export function parseFreeDictionary(json: unknown): LookupResult | null {
 }
 
 export async function fetchFreeDictionary(word: string, signal?: AbortSignal): Promise<LookupResult | null> {
-  const res = await fetch(`https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(word.trim().toLowerCase())}`, { signal })
-  if (res.status === 404) return null
-  if (!res.ok) throw new Error(`Dictionary lookup failed (${res.status})`)
-  return parseFreeDictionary(await res.json())
+  // This API ignores case, so only the lowercase and the typed form are worth asking for.
+  for (const w of new Set([word.trim().toLowerCase(), word.trim()])) {
+    const res = await fetch(`https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(w)}`, { signal })
+    if (res.status === 404) continue
+    if (!res.ok) throw new Error(`Dictionary lookup failed (${res.status})`)
+    const r = parseFreeDictionary(await res.json())
+    if (r) return r
+  }
+  return null
 }
 
 /* ---------- Simple English Wiktionary (plain wording for young readers) ---------- */
@@ -93,9 +108,63 @@ export function parseSimpleWikitext(text: string): Sense[] {
 }
 
 export async function fetchSimpleWiktionary(word: string, signal?: AbortSignal): Promise<Sense[]> {
-  const url = `https://simple.wiktionary.org/w/api.php?action=parse&page=${encodeURIComponent(word.trim().toLowerCase())}&prop=wikitext&format=json&formatversion=2&origin=*`
-  const res = await fetch(url, { signal })
-  if (!res.ok) return []
-  const data = (await res.json()) as { parse?: { wikitext?: string } }
-  return data.parse?.wikitext ? parseSimpleWikitext(data.parse.wikitext) : []
+  for (const w of spellings(word)) {
+    const url = `https://simple.wiktionary.org/w/api.php?action=parse&page=${encodeURIComponent(w)}&prop=wikitext&format=json&formatversion=2&origin=*`
+    const res = await fetch(url, { signal })
+    if (!res.ok) continue
+    const data = (await res.json()) as { parse?: { wikitext?: string } }
+    const senses = data.parse?.wikitext ? parseSimpleWikitext(data.parse.wikitext) : []
+    if (senses.length) return senses
+  }
+  return []
+}
+
+/* ---------- English Wiktionary (fallback when the Free Dictionary API has nothing) ---------- */
+
+interface WkDefinition { definition?: string; examples?: string[] }
+interface WkEntry { partOfSpeech?: string; language?: string; definitions?: WkDefinition[] }
+
+const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', '#39': "'" }
+
+/** Wiktionary's definition HTML as plain text. */
+export function htmlToText(html: string): string {
+  return html
+    .replace(/<[^>]+>/g, '')
+    .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+|#39);/gi, (m, e: string) =>
+      e[0] === '#' && e !== '#39' ? String.fromCodePoint(e[1].toLowerCase() === 'x' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10)) : ENTITIES[e.toLowerCase()] ?? m,
+    )
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+export function parseWiktionary(json: unknown, title: string): LookupResult | null {
+  const entries = ((json as { en?: WkEntry[] } | null)?.en ?? []).filter(e => !e.language || e.language === 'English')
+  const senses: Sense[] = []
+  for (const e of entries) {
+    for (const d of e.definitions ?? []) {
+      const definition = htmlToText(d.definition ?? '')
+      if (!definition) continue
+      const example = d.examples?.map(htmlToText).find(Boolean)
+      senses.push({ pos: (e.partOfSpeech ?? '').toLowerCase(), definition, example, source: 'wiktionary' })
+    }
+  }
+  if (!senses.length) return null
+  return {
+    word: title,
+    ipa: '',
+    audioUrl: '',
+    senses: senses.slice(0, 12),
+    sourceUrl: `https://en.wiktionary.org/wiki/${encodeURIComponent(title)}`,
+    license: 'CC BY-SA 4.0',
+  }
+}
+
+export async function fetchWiktionary(word: string, signal?: AbortSignal): Promise<LookupResult | null> {
+  for (const w of spellings(word)) {
+    const res = await fetch(`https://en.wiktionary.org/api/rest_v1/page/definition/${encodeURIComponent(w)}`, { signal })
+    if (!res.ok) continue
+    const r = parseWiktionary(await res.json(), w)
+    if (r) return r
+  }
+  return null
 }

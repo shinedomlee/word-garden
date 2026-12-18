@@ -1,10 +1,20 @@
 /**
- * Word Garden's small server: Notion sign-in (OAuth) and a narrow proxy to the Notion API.
+ * Word Garden's small server: Notion sign-in (OAuth), a narrow proxy to the Notion API, example
+ * sentences from Tatoeba, the sentence checker (Claude or Gemini) and the natural voice (Google).
  *
  * It runs as a Cloudflare Pages Function (functions/api/[[route]].ts). The Notion token never reaches
  * the browser: it lives in an encrypted, HttpOnly cookie, and the browser calls /api/notion/... instead
  * of api.notion.com (which does not allow browser calls anyway).
  */
+
+import Anthropic from '@anthropic-ai/sdk'
+import type { CheckInput } from '../src/lib/sentenceCheck'
+import { APP_HEADER, cleanSpeech, fitsSpeech, isSpeechLang, pickModel, type SpeechStatus } from '../src/lib/shared'
+import { modelsFor, type ServerModel } from './checkModels'
+import { geminiChecker } from './geminiCheck'
+import { CHECK_TIMEOUT_MS, checkSentence, claudeChecker, validateCheck, type CheckClient, type Checker } from './sentenceCheck'
+import { FREE_CHARS_PER_MONTH, googleSpeech, speechAudio, speechUsed, type SpeechStore } from './speech'
+import { fromBase64 } from './base64'
 
 export interface Env {
   NOTION_CLIENT_ID?: string
@@ -13,6 +23,22 @@ export interface Env {
   SESSION_SECRET?: string
   /** Optional. Defaults to <site>/api/auth/callback. Must match a redirect URI in the Notion integration. */
   NOTION_REDIRECT_URI?: string
+  /** Optional. Turns on the sentence checker with Claude, together with ALLOWED_EMAILS. */
+  ANTHROPIC_API_KEY?: string
+  /** Optional. Turns on the sentence checker with Gemini, together with ALLOWED_EMAILS. Used before Claude when both are set. */
+  GEMINI_API_KEY?: string
+  /** Comma-separated Notion account emails allowed to use the sentence checker and the natural voice (they can cost money). */
+  ALLOWED_EMAILS?: string
+  /** Optional. Turns on the natural voice (Google Cloud Text-to-Speech), together with SPEECH and ALLOWED_EMAILS. */
+  GOOGLE_TTS_API_KEY?: string
+  /** Optional KV namespace (wrangler.toml) that keeps the natural-voice sounds and this month's character count. */
+  SPEECH?: SpeechStore
+}
+
+/** Things the server creates that tests replace. */
+export interface Deps {
+  anthropic?: (apiKey: string) => CheckClient
+  now?: () => Date
 }
 
 export interface Session {
@@ -30,7 +56,7 @@ const SESSION_COOKIE = 'wg_session'
 const STATE_COOKIE = 'wg_oauth_state'
 const SESSION_MAX_AGE = 400 * 24 * 3600
 /** Browsers send this header only from our own pages; it blocks cross-site requests. */
-export const CSRF_HEADER = 'x-word-garden'
+export const CSRF_HEADER = APP_HEADER
 
 type Fetch = typeof fetch
 
@@ -47,7 +73,7 @@ const ALLOWED: [string, RegExp][] = [
   ['PATCH', /^pages\/[\w-]+$/],
 ]
 
-export async function handle(request: Request, env: Env, fetchFn: Fetch = fetch): Promise<Response> {
+export async function handle(request: Request, env: Env, fetchFn: Fetch = fetch, deps: Deps = {}): Promise<Response> {
   const url = new URL(request.url)
   const route = url.pathname.replace(/^\/api\/?/, '')
   const m = request.method
@@ -56,6 +82,11 @@ export async function handle(request: Request, env: Env, fetchFn: Fetch = fetch)
     if (route === 'auth/login' && m === 'GET') return login(request, env)
     if (route === 'auth/callback' && m === 'GET') return await callback(request, env, fetchFn)
     if (route === 'auth/logout' && m === 'POST') return logout(request)
+    if (route === 'sentences' && m === 'GET') return await sentences(request, fetchFn)
+    if (route === 'check-sentence' && m === 'GET') return await checkerStatusRoute(request, env)
+    if (route === 'check-sentence' && m === 'POST') return await sentenceCheckRoute(request, env, fetchFn, deps)
+    if (route === 'speech' && m === 'GET') return await speechStatusRoute(request, env, deps)
+    if (route === 'speech/audio' && m === 'GET') return await speechAudioRoute(request, env, fetchFn, deps)
     if (route.startsWith('notion/')) return await proxy(request, env, route.slice('notion/'.length), fetchFn)
     return json({ error: 'not_found' }, 404)
   } catch (e) {
@@ -162,6 +193,130 @@ async function proxy(request: Request, env: Env, path: string, fetchFn: Fetch): 
   return new Response(await res.text(), { status: res.status, headers })
 }
 
+/**
+ * Example sentences for a word or phrase from Tatoeba (CC BY 2.0 FR), in Tatoeba's order of relevance.
+ * Tatoeba does not allow calls from web pages, so the app asks through here.
+ */
+async function sentences(request: Request, fetchFn: Fetch): Promise<Response> {
+  if (!request.headers.get(CSRF_HEADER)) return json({ error: 'forbidden' }, 403)
+  const q = (new URL(request.url).searchParams.get('q') ?? '').replace(/["=]/g, '').trim()
+  if (!q || q.length > 60) return json({ sentences: [] })
+  // Tatoeba ranks the shortest sentences first ("Look at her."), so ask for ones long enough to show the phrase in use.
+  const query = new URLSearchParams({ from: 'eng', query: `="${q}"`, orphans: 'no', unapproved: 'no', sort: 'relevance', word_count_min: '5', word_count_max: '14' })
+  const res = await fetchFn(`https://tatoeba.org/en/api_v0/search?${query}`, { headers: { Accept: 'application/json', 'User-Agent': 'WordGarden/1.0 (family vocabulary app)' } })
+  if (!res.ok) return json({ sentences: [] })
+  const data = (await res.json()) as { results?: { id: number; text: string }[] }
+  const words = (s: string) => s.split(/\s+/).length
+  const out = (data.results ?? [])
+    .filter(r => words(r.text) >= 5 && words(r.text) <= 14)
+    .slice(0, 6)
+    .map(r => ({ id: r.id, text: r.text }))
+  return new Response(JSON.stringify({ sentences: out }), { headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=86400' } })
+}
+
+/**
+ * The sentence checker and the natural voice can cost money. Anyone can sign in with their own Notion
+ * account, so a session alone is not enough: the account's email must be in ALLOWED_EMAILS.
+ */
+async function allowedAccount(request: Request, env: Env): Promise<boolean> {
+  if (!configured(env)) return false
+  const email = (await readSession(request, env))?.user.email?.trim().toLowerCase()
+  return !!email && allowedEmails(env).has(email)
+}
+
+/** The models of the AI keys that are set, the default first. */
+const modelsOffered = (env: Env): ServerModel[] => modelsFor({ Gemini: env.GEMINI_API_KEY, Claude: env.ANTHROPIC_API_KEY })
+
+/** The checker needs an AI key as well. */
+async function checkerUsable(request: Request, env: Env): Promise<boolean> {
+  return modelsOffered(env).length > 0 && (await allowedAccount(request, env))
+}
+
+/** Whether this account can use the checker, and the models it can choose from (shown only to allowed accounts). */
+async function checkerStatusRoute(request: Request, env: Env): Promise<Response> {
+  if (!(await checkerUsable(request, env))) return json({ available: false })
+  const models = modelsOffered(env)
+  // provider: the default model's AI, for older copies of the app that do not read the list.
+  return json({ available: true, provider: models[0].provider, models: models.map(({ id, label, note }) => ({ id, label, note })) })
+}
+
+export const allowedEmails = (env: Env) => new Set((env.ALLOWED_EMAILS ?? '').split(',').map(e => e.trim().toLowerCase()).filter(Boolean))
+
+/** The checker for an offered model. One try each, so the answer comes before the app gives up. */
+function checkerFor(model: ServerModel, env: Env, fetchFn: Fetch, deps: Deps): Checker {
+  if (model.provider === 'Gemini') return geminiChecker(env.GEMINI_API_KEY!, fetchFn, model.id)
+  return claudeChecker((deps.anthropic ?? (apiKey => new Anthropic({ apiKey, timeout: CHECK_TIMEOUT_MS, maxRetries: 0 })))(env.ANTHROPIC_API_KEY!), model.id)
+}
+
+/** The model the device asked for if it is offered, else the default. Only offered models are ever called. */
+function modelAsked(env: Env, wanted: unknown): ServerModel {
+  const model = pickModel(modelsOffered(env), wanted)!
+  // The device's own string is not logged.
+  if (wanted && wanted !== model.id) console.warn(`check-sentence: the chosen model is not offered; using ${model.id}`)
+  return model
+}
+
+async function sentenceCheckRoute(request: Request, env: Env, fetchFn: Fetch, deps: Deps): Promise<Response> {
+  if (!request.headers.get(CSRF_HEADER)) return json({ error: 'forbidden' }, 403)
+  if (!(await checkerUsable(request, env))) return json({ error: 'signed_out' }, 401)
+  let input: unknown
+  try {
+    input = await request.json()
+  } catch {
+    return json({ error: 'bad_request' }, 400)
+  }
+  if (!validateCheck(input as Partial<CheckInput>)) return json({ error: 'bad_request' }, 400)
+  const model = modelAsked(env, (input as { model?: unknown }).model)
+  try {
+    const verdict = await checkSentence(input as CheckInput, checkerFor(model, env, fetchFn, deps))
+    if (verdict) return json(verdict)
+    console.warn(`check-sentence (${model.id}): no usable answer (blocked, cut off or unreadable)`)
+    return json({ error: 'unavailable' }, 503)
+  } catch (e) {
+    // Overloaded, rate-limited, a wrong key or a retired model: the app then skips this question for today.
+    // The answer is 503 whatever the reason; the log has the AI's own status (503 busy, 429 over a limit…).
+    // Only the error message is logged, never the request or its headers.
+    console.warn(`check-sentence failed (${model.id}):`, e instanceof Error ? e.message : 'error')
+    return json({ error: 'unavailable' }, 503)
+  }
+}
+
+/* ---------- natural voice ---------- */
+
+/** The voice's store when the Google key and the store are set and the account is allowed; otherwise null. */
+async function speechStoreFor(request: Request, env: Env): Promise<SpeechStore | null> {
+  if (!env.GOOGLE_TTS_API_KEY || !env.SPEECH) return null
+  return (await allowedAccount(request, env)) ? env.SPEECH : null
+}
+
+const nowFrom = (deps: Deps) => deps.now?.() ?? new Date()
+
+/** Whether the natural voice can be used, and this month's characters (shown in Settings). */
+async function speechStatusRoute(request: Request, env: Env, deps: Deps): Promise<Response> {
+  const store = await speechStoreFor(request, env)
+  if (!store) return json({ available: false } satisfies SpeechStatus)
+  const used = await speechUsed(store, nowFrom(deps))
+  return json({ available: used < FREE_CHARS_PER_MONTH, used, limit: FREE_CHARS_PER_MONTH } satisfies SpeechStatus)
+}
+
+/**
+ * The MP3 for ?lang=en-US|en-GB&text=… (a GET, so the app's service worker can keep it). Any answer other
+ * than 200 makes the app use its old voices: 429 at this month's limit, 503 when Google fails.
+ */
+async function speechAudioRoute(request: Request, env: Env, fetchFn: Fetch, deps: Deps): Promise<Response> {
+  if (!request.headers.get(CSRF_HEADER)) return json({ error: 'forbidden' }, 403)
+  const store = await speechStoreFor(request, env)
+  if (!store) return json({ error: 'signed_out' }, 401)
+  const q = new URL(request.url).searchParams
+  const lang = q.get('lang')
+  const text = cleanSpeech(q.get('text') ?? '')
+  if (!isSpeechLang(lang) || !fitsSpeech(text)) return json({ error: 'bad_request' }, 400)
+  const r = await speechAudio(text, lang, { store, synthesize: googleSpeech(env.GOOGLE_TTS_API_KEY!, fetchFn), now: nowFrom(deps) })
+  if ('error' in r) return json({ error: r.error }, r.error === 'limit' ? 429 : 503)
+  // The same text always gives the same sound (a new voice gets new addresses), so the browser may keep it.
+  return new Response(r.audio, { headers: { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'private, max-age=31536000, immutable' } })
+}
+
 /* ---------- tokens ---------- */
 
 interface TokenResponse {
@@ -257,8 +412,7 @@ function toB64url(bytes: Uint8Array): string {
 }
 
 function fromB64url(s: string): Uint8Array {
-  const bin = atob(s.replace(/-/g, '+').replace(/_/g, '/'))
-  return Uint8Array.from(bin, c => c.charCodeAt(0))
+  return fromBase64(s.replace(/-/g, '+').replace(/_/g, '/'))
 }
 
 function randomId(): string {

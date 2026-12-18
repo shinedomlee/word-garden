@@ -2,3 +2,10 @@
 name = "word-garden"
 pages_build_output_dir = "dist"
 compatibility_date = "2026-09-01"
+
+# The natural voice (Google Text-to-Speech). This KV namespace keeps each sound once for every device,
+# and this month's count of characters sent to Google. Created with: npx wrangler kv namespace create SPEECH
+# (a new copy of the app needs its own: create one and put its id here). `npm run dev:api` uses a local copy.
+[[kv_namespaces]]
+binding = "SPEECH"
+id = "b9ef5cbf0dd245cbbfc1af49afb6d89d"

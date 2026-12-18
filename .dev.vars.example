@@ -4,3 +4,16 @@ NOTION_CLIENT_ID=
 NOTION_CLIENT_SECRET=
 # Any long random string, for example the output of: openssl rand -base64 32
 SESSION_SECRET=
+# Optional: the sentence checker. Either key turns it on. Settings lists the models of the keys set
+# (server/checkModels.ts); a Gemini model is the default if both are set.
+# Claude: platform.claude.com → API keys.
+ANTHROPIC_API_KEY=
+# Gemini: aistudio.google.com → Get API key.
+GEMINI_API_KEY=
+# Required with either key, and for the natural voice: Notion account emails (comma-separated) allowed to use them, e.g. parent@example.com
+ALLOWED_EMAILS=
+# Optional: the natural voice (Google Cloud Text-to-Speech). Also needs the SPEECH KV namespace in wrangler.toml.
+# console.cloud.google.com → a project with billing → enable Cloud Text-to-Speech API → Credentials → API key.
+# Locally, sounds are kept and counted in a local copy of the store: they use Google's free characters,
+# but the live site's monthly count does not see them.
+GOOGLE_TTS_API_KEY=

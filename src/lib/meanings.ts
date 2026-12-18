@@ -1,5 +1,5 @@
 import type { Meaning, Word } from './types'
-import { clozeOf } from './util'
+import { clozeOf } from './wordUse'
 
 type WordLike = Pick<Word, 'word' | 'pos' | 'definition' | 'originalDefinition' | 'meanings' | 'examples' | 'metIn' | 'mySentence'>
 

@@ -1,10 +1,29 @@
 import type { FsrsCard } from './fsrs'
 
-export type Direction = 'hear' | 'see' | 'recall'
-export const DIRECTIONS: Direction[] = ['hear', 'see', 'recall']
-export const DIRECTION_LABEL: Record<Direction, string> = { hear: 'Hear it', see: 'See it', recall: 'Recall it' }
+/** Hear it: sound → word. See it: word → meaning. Recall it: meaning → word. Use it: Chris writes a sentence, the AI checks it. */
+export type Direction = 'hear' | 'see' | 'recall' | 'use'
+export const DIRECTIONS: Direction[] = ['hear', 'see', 'recall', 'use']
+export const DIRECTION_LABEL: Record<Direction, string> = { hear: 'Hear it', see: 'See it', recall: 'Recall it', use: 'Use it' }
 
 export type WordStatus = 'inbox' | 'active' | 'paused'
+
+/** Irregular forms: past tense (went), past participle (gone), plural (children). */
+export type FormKind = 'past' | 'participle' | 'plural'
+export const FORM_KINDS: FormKind[] = ['past', 'participle', 'plural']
+export const FORM_LABEL: Record<FormKind, string> = { past: 'Past tense', participle: 'Past participle', plural: 'Plural' }
+export interface WordForm {
+  kind: FormKind
+  /** The American English form. */
+  value: string
+  /** Other answers that also count (got for gotten). */
+  alts: string[]
+}
+/** A word that is an irregular form of another: "went" is the past tense of "go". */
+export interface FormLink {
+  base: string
+  /** Usually one; "bought" is both the past tense and the past participle of "buy". */
+  kinds: FormKind[]
+}
 
 export interface Sense {
   pos: string
@@ -49,6 +68,18 @@ export interface Word {
   sourceUrl: string
   /** Candidate senses kept while a word waits in the Inbox. */
   senses?: Sense[]
+  /**
+   * Set when this word is an irregular form Chris learns (went, mice). The meaning is the base
+   * word's meaning, and the base word is shown with it to make the link.
+   */
+  formOf?: FormLink
+  /**
+   * For a phrase (look at, a herd of): which word is hardest to remember, by position.
+   * Practice leaves this word out for Chris to fill in.
+   */
+  keyWord?: number
+  /** Credit for example sentences taken from a source that asks for it (Tatoeba). */
+  sentenceCredit?: string
   createdAt: Date
   updatedAt: Date
   introducedAt?: Date
@@ -67,7 +98,7 @@ export interface CardRec {
 }
 
 export type Grade = 1 | 2 | 3 | 4
-export type AnswerFormat = 'choice' | 'typed' | 'flip' | 'cloze'
+export type AnswerFormat = 'choice' | 'typed' | 'flip' | 'cloze' | 'sentence'
 export type SlipKind = 'double' | 'silent' | 'vowel' | 'other'
 
 export interface ReviewRec {
@@ -91,23 +122,46 @@ export interface ReviewRec {
 export interface Settings {
   learner: string
   newPerDay: number
+  /** A day with more reviews than this gets no new words. */
+  reviewLimit: number
+  /** How long one pomodoro of practice lasts (POMODORO_MINUTES). */
   sessionMinutes: number
   targetRecall: number
   voice: 'en-US' | 'en-GB'
+  /** The AI model that checks sentences on this device; '' for the server's default. */
+  checkerModel: string
   acceptBritish: boolean
+  /** Use it needs the AI sentence checker, so it is chosen on each device and off until turned on. */
   directions: Record<Direction, boolean>
   addedBy: string
   installHintDismissed: boolean
 }
 
+/**
+ * The days whose whole goal was done (day keys, kept on this device). Days before `since` are from before
+ * daily goals, when any practice counted for the streak.
+ */
+export interface GoalDays { since: string; days: string[] }
+
+/** What Settings offers for the daily amount of practice; stored values are kept within it. */
+export const PRACTICE_RANGE = {
+  newPerDay: { min: 0, max: 30, step: 1 },
+  reviewLimit: { min: 20, max: 150, step: 10 },
+} as const
+
+/** The lengths a pomodoro can have. */
+export const POMODORO_MINUTES = [10, 15, 20, 25] as const
+
 export const DEFAULT_SETTINGS: Settings = {
   learner: 'Chris',
   newPerDay: 8,
+  reviewLimit: 60,
   sessionMinutes: 15,
   targetRecall: 0.9,
   voice: 'en-US',
+  checkerModel: '',
   acceptBritish: true,
-  directions: { hear: true, see: true, recall: true },
+  directions: { hear: true, see: true, recall: true, use: false },
   addedBy: 'Parent',
   installHintDismissed: false,
 }

@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
-import { db } from './lib/db'
+import { setPracticing } from './appUpdate'
+import { buildTodayPlan, checkGoal, db, settlePomodoro } from './lib/db'
 import { setVoiceLang } from './lib/audio'
-import { streak } from './lib/stats'
-import { addDays } from './lib/util'
-import { Icon, useNow, useSettings } from './ui'
+import { goalLeft } from './lib/pomodoro'
+import { browserMemory, practiceBeat } from './lib/restart'
+import { dayKey } from './lib/util'
+import { Icon, useNow, useSettings, useStreak, useToast } from './ui'
 import { useSync } from './sync'
 import { Today } from './screens/Today'
 import { Session } from './screens/Session'
@@ -47,11 +49,15 @@ function NotionChip({ onOpen }: { onOpen: () => void }) {
   )
 }
 
-export function App() {
-  const [route, setRoute] = useState<Route>(routeFromHash)
+/** resume: the page was reloaded in the middle of practice, so it goes straight back to it. */
+export function App({ resume = false }: { resume?: boolean }) {
+  const [route, setRoute] = useState<Route>(() => (resume ? 'practice' : routeFromHash()))
+  /** Starting another pomodoro opens practice afresh. */
+  const [round, setRound] = useState(0)
+  const toast = useToast()
   const settings = useSettings()
   const now = useNow()
-  const recent = useLiveQuery(() => db.reviews.where('at').aboveOrEqual(addDays(new Date(), -400)).toArray(), [])
+  const streak = useStreak(now)
   const inboxCount = useLiveQuery(() => db.words.where('status').equals('inbox').count(), []) ?? 0
 
   useEffect(() => {
@@ -74,14 +80,35 @@ export function App() {
     if (r !== 'practice') history.replaceState(null, '', `#${r}`)
   }
 
-  const days = recent ? streak(recent, now) : 0
+  // A new version of the app waits until practice is closed.
+  useEffect(() => setPracticing(route === 'practice'), [route])
+  // Any way out of practice (Leave, the last screen, the garden) ends the note that practice is on screen.
+  useEffect(() => {
+    if (route !== 'practice') practiceBeat(browserMemory(), Date.now(), false)
+  }, [route])
+
+  // A pomodoro the app was closed on: save it if its time was up, forget it if it is from another day.
+  // Then today's goal: with nothing left to do, the day counts for the streak.
+  const today = dayKey(now)
+  /** However that came about: practice, a paused word, or a change from Notion. */
+  const goalDone = useLiveQuery(() => buildTodayPlan().then(t => goalLeft(t.plan.goal) === 0, () => false), [today])
+  useEffect(() => {
+    if (route === 'practice') return
+    void settlePomodoro()
+      .then(r => {
+        if (r === 'saved') toast('Your finished pomodoro is saved.')
+        if (r === 'dropped') toast("An earlier pomodoro wasn't finished that day, so it wasn't saved.")
+      })
+      .catch(e => console.error('pomodoro: the one left open could not be settled', e))
+      .then(() => checkGoal())
+  }, [route, today, goalDone, toast])
 
   return (
     <div className={`shell${route === 'practice' ? ' focus' : ''}`}>
       <header className="topbar">
         <span className="logo"><Icon name="leaf" />Word Garden</span>
         <span className="spacer" />
-        {days > 0 && <span className="chip sun"><Icon name="flame" className="sm" />{days}-day streak</span>}
+        {!!streak?.days && <span className="chip sun"><Icon name="flame" className="sm" />{streak.days}-day streak</span>}
         <NotionChip onOpen={() => go('settings')} />
         <span className="avatar" role="img" aria-label={settings?.learner ?? 'Learner'}>{(settings?.learner ?? 'C').slice(0, 1).toUpperCase()}</span>
       </header>
@@ -96,7 +123,7 @@ export function App() {
       </nav>
       <main className="main">
         {!settings ? null : route === 'practice' ? (
-          <Session settings={settings} onExit={() => go('today')} onGarden={() => go('garden')} />
+          <Session key={round} settings={settings} onExit={() => go('today')} onGarden={() => go('garden')} onAnother={() => setRound(r => r + 1)} />
         ) : route === 'garden' ? (
           <Garden settings={settings} />
         ) : route === 'add' ? (
@@ -106,7 +133,7 @@ export function App() {
         ) : route === 'settings' ? (
           <SettingsScreen settings={settings} />
         ) : (
-          <Today settings={settings} streakDays={days} inboxCount={inboxCount} onStart={() => go('practice')} onGo={go} />
+          <Today settings={settings} streak={streak} inboxCount={inboxCount} onStart={() => go('practice')} onGo={go} />
         )}
       </main>
     </div>

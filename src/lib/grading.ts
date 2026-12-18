@@ -1,7 +1,7 @@
 import type { Grade, SlipKind } from './types'
 
 export const normalize = (s: string) =>
-  s.normalize('NFKC').trim().toLowerCase().replace(/[’‘`]/g, "'").replace(/\s+/g, ' ')
+  s.normalize('NFKC').toLowerCase().replace(/[’‘`]/g, "'").replace(/[.,!?;:"]/g, ' ').replace(/\s+/g, ' ').trim()
 
 type Op = { op: 'keep' | 'sub' | 'del' | 'ins'; t: number; a: number }
 

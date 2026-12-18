@@ -4,15 +4,21 @@ import { db, deleteWord, updateWord } from '../lib/db'
 import { isDueToday, stageOf, STAGE_HINT, STAGES, type Stage } from '../lib/stats'
 import { DIRECTION_LABEL, DIRECTIONS, type CardRec, type Settings, type Word } from '../lib/types'
 import { daysText, endOfDay, whenText } from '../lib/util'
-import { ConfirmButton, Icon, MeaningList, StageChip, Syllables, useDoneToday, useNow, useToast } from '../ui'
+import { ConfirmButton, Icon, MeaningList, PhraseText, StageChip, Syllables, useDoneToday, useNow, useToast } from '../ui'
 import { toDraft, WordEditor } from './AddWords'
+import { isPhrase } from '../lib/phrases'
+import { masteredWhenText } from '../lib/forecast'
+import { useParentOk } from '../parentLock'
+import { useForecast } from '../useForecast'
 
-type Filter = 'all' | 'due' | 'weak' | 'mastered' | 'paused'
+type Filter = 'all' | 'due' | 'weak' | 'mastered' | 'forms' | 'phrases' | 'paused'
 const FILTERS: { id: Filter; label: string }[] = [
   { id: 'all', label: 'All' },
   { id: 'due', label: 'Needs water' },
   { id: 'weak', label: 'Seeds & sprouts' },
   { id: 'mastered', label: 'Mastered' },
+  { id: 'forms', label: 'Irregular forms' },
+  { id: 'phrases', label: 'Phrases' },
   { id: 'paused', label: 'Paused' },
 ]
 const barPct = (d: number) => Math.min(100, (Math.log(1 + Math.max(0, d)) / Math.log(1 + 365)) * 100)
@@ -27,6 +33,22 @@ export function Garden({ settings }: { settings: Settings }) {
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [editing, setEditing] = useState<Word | null>(null)
   const toast = useToast()
+  const parent = useParentOk()
+  const forecast = useForecast(words, cards, settings, now, doneToday)
+
+  const pause = async (w: Word) => {
+    await updateWord(w.id, { status: 'paused' })
+    toast(`“${w.word}” is paused and will not come up.`)
+  }
+  const resume = async (w: Word) => {
+    await updateWord(w.id, { status: 'active' })
+    toast(`“${w.word}” is back in practice.`)
+  }
+  const remove = async (w: Word) => {
+    await deleteWord(w.id)
+    setSelectedId(null)
+    toast(`Removed “${w.word}” and its history.`)
+  }
 
   if (!words || !cards) return null
   const info = words
@@ -38,6 +60,8 @@ export function Garden({ settings }: { settings: Settings }) {
     if (filter === 'due') return x.due
     if (filter === 'weak') return x.stage <= 1 && x.w.status === 'active'
     if (filter === 'mastered') return x.stage === 4
+    if (filter === 'forms') return !!x.w.formOf
+    if (filter === 'phrases') return isPhrase(x.w.word)
     if (filter === 'paused') return x.w.status === 'paused'
     return true
   }
@@ -83,18 +107,11 @@ export function Garden({ settings }: { settings: Settings }) {
         </div>
         {selected && (
           <Detail
-            word={selected.w} stage={selected.stage} due={selected.due} doneToday={doneToday.has(selected.w.id)} cards={cards.filter(c => c.wordId === selected.w.id)} settings={settings} now={now}
+            word={selected.w} stage={selected.stage} due={selected.due} doneToday={doneToday?.has(selected.w.id) ?? false} cards={cards.filter(c => c.wordId === selected.w.id)} settings={settings} now={now}
+            masteredWhen={masteredWhenText(forecast?.wordDays[selected.w.id], now)}
             onEdit={() => setEditing(selected.w)}
-            onPause={async () => {
-              const paused = selected.w.status === 'paused'
-              await updateWord(selected.w.id, { status: paused ? 'active' : 'paused' })
-              toast(paused ? `“${selected.w.word}” is back in practice.` : `“${selected.w.word}” is paused and will not come up.`)
-            }}
-            onDelete={async () => {
-              await deleteWord(selected.w.id)
-              setSelectedId(null)
-              toast(`Removed “${selected.w.word}” and its history.`)
-            }}
+            onPause={() => (selected.w.status === 'paused' ? void resume(selected.w) : parent.ask(`pause “${selected.w.word}”`, () => void pause(selected.w)))}
+            onDelete={() => parent.ask(`remove “${selected.w.word}”`, () => void remove(selected.w))}
           />
         )}
       </div>
@@ -104,6 +121,7 @@ export function Garden({ settings }: { settings: Settings }) {
       </ul>
       <p className="help">A word's stage is its weakest direction. Days are how long until the chance of recalling it falls to 90%.</p>
 
+      {parent.question}
       {editing && (
         <div className="sheet-bg" role="dialog" aria-modal="true" aria-label={`Edit ${editing.word}`}>
           <div className="sheet">
@@ -115,8 +133,10 @@ export function Garden({ settings }: { settings: Settings }) {
   )
 }
 
-function Detail({ word, stage, due, doneToday, cards, settings, now, onEdit, onPause, onDelete }: {
+function Detail({ word, stage, due, doneToday, cards, settings, now, masteredWhen, onEdit, onPause, onDelete }: {
   word: Word; stage: Stage; due: boolean; doneToday: boolean; cards: CardRec[]; settings: Settings; now: Date
+  /** "Likely Mastered in about 4 months", from the forecast; empty when there is none. */
+  masteredWhen: string
   onEdit: () => void; onPause: () => void; onDelete: () => void
 }) {
   const reps = cards.reduce((n, c) => n + c.reps, 0)
@@ -124,7 +144,7 @@ function Detail({ word, stage, due, doneToday, cards, settings, now, onEdit, onP
   const until = endOfDay(now)
   return (
     <aside className="card" aria-live="polite">
-      <p className="word-md">{word.word}</p>
+      <p className="word-md"><PhraseText word={word} /></p>
       <p className="row"><StageChip stage={stage} />{due && <span className="chip sun"><Icon name="drop" className="sm" />Due today</span>}{word.status === 'paused' && <span className="chip">Paused</span>}</p>
       <p className="ipa" style={{ fontSize: 15 }}><Syllables word={word} />{word.ipa && <span>{word.ipa}</span>}</p>
       <MeaningList word={word} />
@@ -148,6 +168,7 @@ function Detail({ word, stage, due, doneToday, cards, settings, now, onEdit, onP
           })}
         </div>
       )}
+      {masteredWhen && <p className="sub">{masteredWhen}</p>}
       <p className="help">{reps} {reps === 1 ? 'review' : 'reviews'} · {lapses} {lapses === 1 ? 'lapse' : 'lapses'} · added by {word.addedBy} on {word.createdAt.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}{word.metIn ? ` · met in: ${word.metIn}` : ''}</p>
       <div className="row">
         <button type="button" className="btn small" onClick={onEdit}>Edit</button>

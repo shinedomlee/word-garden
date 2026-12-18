@@ -1,15 +1,68 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
-import { addWord, cachedLookup, db, deleteWord, findWordByText, updateWord, type WordDraft } from '../lib/db'
-import { blankDraft, blankMeaning, draftFromLookup, meaningFromSense, toDraft } from '../lib/drafts'
+import { addWord, cachedLookup, db, deleteWord, findWordByText, getSettings, updateWord, type WordDraft } from '../lib/db'
+import { blankDraft, blankMeaning, draftFromLookup, formDraft, formSenses, meaningFromSense, meaningsForForm, phraseDraft, toDraft, withExamples } from '../lib/drafts'
+import { defaultKey, groupPhrase, isPhrase, phraseWords } from '../lib/phrases'
+import { gapText } from '../lib/wordUse'
+import { fetchSentences } from '../lib/sentences'
 import { fetchFreeDictionary } from '../lib/dictionary'
 import { meaningsOf, withPrimary } from '../lib/meanings'
 import { britishCandidates } from '../lib/spelling'
 import { playWord } from '../lib/audio'
-import type { Meaning, Sense, Settings, Word } from '../lib/types'
-import { ConfirmButton, Icon, useToast } from '../ui'
+import { baseOf, formChain, formsToLearn, hasForms, linkText } from '../lib/irregular'
+import type { FormLink, Meaning, Sense, Settings, Word } from '../lib/types'
+import { ConfirmButton, Icon, useSpeechStatus, useToast } from '../ui'
+import { useParentOk } from '../parentLock'
+import { useSync } from '../sync'
 
 export { toDraft } from '../lib/drafts'
+
+/** "went" on its own is learned as a form of "go"; "lay", which has forms of its own, stays a plain word unless chosen. */
+const defaultLink = (w: string): FormLink | null => (hasForms(w) ? null : baseOf(w)[0] ?? null)
+
+/** Look a word up and make its draft: a plain word, or an irregular form with its base word's meanings. */
+async function lookupDraft(w: string, settings: Settings, metIn: string, link: FormLink | null): Promise<EditorSeed> {
+  if (link) {
+    const [base, own, sentences] = await Promise.all([cachedLookup(link.base), cachedLookup(w).catch(() => ({ data: null, simple: [] as Sense[] })), fetchSentences(w)])
+    const s = formDraft(w, link, [...base.simple, ...(base.data?.senses ?? [])], own.data, settings, metIn)
+    return { ...s, draft: withExamples(s.draft, sentences), notFound: s.senses.length === 0 }
+  }
+  if (isPhrase(w)) {
+    // Group words (a herd of) are in the built-in list; other phrases are looked up. Sentences come from Tatoeba.
+    const group = !!groupPhrase(w)
+    const [found, sentences] = await Promise.all([
+      group ? { data: null, simple: [] as Sense[] } : cachedLookup(w).catch(() => ({ data: null, simple: [] as Sense[] })),
+      fetchSentences(w),
+    ])
+    const s = phraseDraft(w, found.data, found.simple, sentences, settings, metIn)
+    return { ...s, notFound: !group && !found.data && found.simple.length === 0 }
+  }
+  // Real sentences from Tatoeba come with every new word, next to the dictionary's own.
+  const [{ data, simple }, sentences] = await Promise.all([cachedLookup(w), fetchSentences(w)])
+  const s = draftFromLookup(w, data, simple, settings, metIn)
+  return { ...s, draft: withExamples(s.draft, sentences), notFound: !data && simple.length === 0 }
+}
+
+/** Add a base word's irregular forms as words of their own, linked to it. Returns the forms added. */
+async function addFormWords(base: WordDraft, picks: { value: string; kinds: FormLink['kinds']; alts: string[] }[]): Promise<string[]> {
+  const settings = await getSettings()
+  const added: string[] = []
+  for (const f of picks) {
+    if (await findWordByText(f.value)) continue
+    let own = null
+    try {
+      own = (await cachedLookup(f.value)).data
+    } catch {
+      // offline: the form still gets the base word's meaning
+    }
+    const link: FormLink = { base: base.word, kinds: f.kinds }
+    const { draft } = draftFromLookup(f.value, own, [], { ...settings, addedBy: base.addedBy }, base.metIn)
+    const form = withPrimary({ ...draft, meanings: meaningsForForm(link, meaningsOf(base)), formOf: link, altSpellings: f.alts, tags: base.tags })
+    await addWord(withExamples(form, await fetchSentences(f.value)), 'active')
+    added.push(f.value)
+  }
+  return added
+}
 
 /** Keep only British candidates that the dictionary knows, so a made-up spelling is never accepted. */
 async function realBritishSpellings(word: string): Promise<string[]> {
@@ -41,11 +94,21 @@ export function WordEditor({ seed, mode, onDone, onCancel }: { seed: EditorSeed;
   const [checkingAlt, setCheckingAlt] = useState(false)
   const [saving, setSaving] = useState(false)
   const toast = useToast()
+  // Which voice plays the word, for the chip next to it.
+  const voice = useSpeechStatus(useSync().server.kind)
   const dup = useLiveQuery(() => findWordByText(d.word), [d.word])
   const duplicate = dup && dup.id !== seed.wordId ? dup : undefined
   const syllables = useMemo(() => sylText.split(/[·.\-\s]+/).filter(Boolean), [sylText])
   const set = (patch: Partial<WordDraft>) => setD(cur => ({ ...cur, ...patch }))
   const filled = meanings.filter(m => m.definition.trim())
+  const phrase = isPhrase(d.word)
+  const key = phrase ? Math.min(d.keyWord ?? defaultKey(d.word), phraseWords(d.word).length - 1) : 0
+  /** Set when this word is an irregular form (went → go). */
+  const link = seed.draft.formOf
+  // A base word's irregular forms ("go" → went, gone), which can be added as words of their own.
+  const forms = useMemo(() => (link ? [] : formsToLearn(d.word)), [link, d.word])
+  const [picks, setPicks] = useState<Set<string>>(() => new Set(mode === 'edit' || link ? [] : formsToLearn(seed.draft.word, meaningsOf(seed.draft).map(m => m.pos)).map(f => f.value)))
+  const taken = useLiveQuery(async () => new Set((await db.words.toArray()).map(w => w.word.toLowerCase())), []) ?? new Set<string>()
 
   // New words: look for real British spellings Chris might type.
   useEffect(() => {
@@ -58,12 +121,35 @@ export function WordEditor({ seed, mode, onDone, onCancel }: { seed: EditorSeed;
     return () => { live = false }
   }, [seed.draft.word, mode, seed.draft.altSpellings.length])
 
+  // An older word (or Inbox word) without example sentences: offer some from Tatoeba, once per word.
+  // Keyed on the word id: the Garden rebuilds the draft on every redraw, which must not fetch again.
+  const examplesNow = useRef(examples)
+  examplesNow.current = examples
+  useEffect(() => {
+    if (mode === 'new' || seed.draft.examples.length > 0 || !seed.draft.word) return
+    let live = true
+    void fetchSentences(seed.draft.word).then(found => {
+      const more = withExamples(seed.draft, found)
+      // Only fill an empty box (the parent may have typed or cleared it meanwhile), and credit only what was added.
+      if (!live || more === seed.draft || examplesNow.current.trim()) return
+      setExamples(more.examples.join('\n'))
+      set({ sentenceCredit: more.sentenceCredit })
+    })
+    return () => { live = false }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, seed.wordId])
+
   // Editing a word from the garden: offer the dictionary meanings again so more can be ticked.
   useEffect(() => {
     if (seed.senses.length > 0 || mode !== 'edit' || !seed.draft.word) return
     let live = true
-    void cachedLookup(seed.draft.word)
-      .then(r => { if (live) setSenses([...r.simple, ...(r.data?.senses ?? [])]) })
+    // An irregular form offers its base word's meanings (went → the meanings of go).
+    const f = seed.draft.formOf
+    void cachedLookup(f?.base ?? seed.draft.word)
+      .then(r => {
+        const all = [...r.simple, ...(r.data?.senses ?? [])]
+        if (live) setSenses(f ? formSenses(f, seed.draft.word, all) : all)
+      })
       .catch(() => undefined)
     return () => { live = false }
   }, [seed.senses.length, mode, seed.draft.word])
@@ -97,22 +183,29 @@ export function WordEditor({ seed, mode, onDone, onCancel }: { seed: EditorSeed;
       word: d.word.trim(),
       syllables: syllables.length ? syllables : [d.word.trim()],
       stress: Math.min(d.stress, Math.max(0, syllables.length - 1)),
+      // A phrase keeps its words and its key word instead of syllables.
+      ...(phrase ? { syllables: phraseWords(d.word), stress: 0, keyWord: key } : { keyWord: undefined }),
       altSpellings: splitList(altText).map(s => s.toLowerCase()),
       examples: examples.split('\n').map(s => s.trim()).filter(Boolean),
       tags: splitList(tags),
       senses: undefined,
     })
     const count = cleaned.length > 1 ? ` with ${cleaned.length} meanings` : ''
+    const extra = forms.filter(f => picks.has(f.value) && !taken.has(f.value))
+    const alsoAdd = async () => {
+      const added = await addFormWords(draft, extra)
+      return added.length ? ` Also added ${added.map(x => `“${x}”`).join(' and ')}, linked to “${draft.word}”.` : ''
+    }
     try {
       if (mode === 'new') {
         await addWord(draft, 'active')
-        onDone(`Added “${draft.word}”${count}. Chris meets it in the next practice with room for new words.`)
+        onDone(`Added “${draft.word}”${count}. Chris meets it in the next practice with room for new words.${await alsoAdd()}`)
       } else if (mode === 'inbox' && seed.wordId) {
         await updateWord(seed.wordId, { ...draft, status: 'active' })
-        onDone(`Approved “${draft.word}”${count}.`)
+        onDone(`Approved “${draft.word}”${count}.${await alsoAdd()}`)
       } else if (seed.wordId) {
         await updateWord(seed.wordId, draft)
-        onDone(`Saved “${draft.word}”${count}.`)
+        onDone(`Saved “${draft.word}”${count}.${await alsoAdd()}`)
       }
     } catch {
       toast('Saving failed. Try again.')
@@ -130,27 +223,45 @@ export function WordEditor({ seed, mode, onDone, onCancel }: { seed: EditorSeed;
         </div>
         <div className="row">
           {d.ipa && <span className="chip">{d.ipa}</span>}
-          {d.audioUrl ? <span className="chip green">Recording</span> : <span className="chip">Device voice</span>}
+          {voice?.available ? <span className="chip green">Natural voice</span> : d.audioUrl ? <span className="chip green">Recording</span> : <span className="chip">Device voice</span>}
         </div>
       </div>
       {duplicate && <p className="err">“{duplicate.word}” is already in the garden.</p>}
       {seed.notFound && <p className="sub">The dictionary has no entry for this word. Write a meaning Chris will understand.</p>}
+      {link && (
+        <div className="form-of">
+          <p>“{d.word}” is the {linkText(link)} <span className="chain-sm">{formChain(link.base)}</span></p>
+          <p className="help">Chris learns “{d.word}” itself. “{link.base}” and its meaning are shown with it, to make the link.</p>
+        </div>
+      )}
 
-      <div className="field">
-        <span className="lbl">Syllables (tap the stressed one)</span>
-        <div className="row">
-          <input className="input" style={{ maxWidth: 240 }} value={sylText} onChange={e => setSylText(e.target.value)} aria-label="Syllables, separated by dots" spellCheck={false} />
-          <div className="row" role="group" aria-label="Stressed syllable">
-            {syllables.map((s, i) => (
-              <button key={i} type="button" className={`btn small${i === d.stress ? ' primary' : ''}`} aria-pressed={i === d.stress} onClick={() => set({ stress: i })}>{s}</button>
+      {phrase ? (
+        <div className="field">
+          <span className="lbl">Key word: tap the word that is hardest to remember. Practice leaves it out.</span>
+          <div className="row" role="group" aria-label="Key word">
+            {phraseWords(d.word).map((w, i) => (
+              <button key={i} type="button" className={`btn small${i === key ? ' primary' : ''}`} aria-pressed={i === key} onClick={() => set({ keyWord: i })}>{w}</button>
             ))}
           </div>
+          <p className="help">Chris will see: <span className="gap-text sm">{gapText(d.word, key, [...meanings.map(m => m.example ?? ''), ...examples.split('\n')].filter(Boolean)).text}</span></p>
         </div>
-      </div>
+      ) : (
+        <div className="field">
+          <span className="lbl">Syllables (tap the stressed one)</span>
+          <div className="row">
+            <input className="input" style={{ maxWidth: 240 }} value={sylText} onChange={e => setSylText(e.target.value)} aria-label="Syllables, separated by dots" spellCheck={false} />
+            <div className="row" role="group" aria-label="Stressed syllable">
+              {syllables.map((s, i) => (
+                <button key={i} type="button" className={`btn small${i === d.stress ? ' primary' : ''}`} aria-pressed={i === d.stress} onClick={() => set({ stress: i })}>{s}</button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
 
       {senses.length > 0 && (
         <fieldset className="senses">
-          <legend>Which meanings should Chris learn? Tick one or more.</legend>
+          <legend>{link ? `Which meanings of “${link.base}” go with “${d.word}”? Tick one or more.` : 'Which meanings should Chris learn? Tick one or more.'}</legend>
           {senses.map((s, i) => (
             <label key={i} className="sense">
               <input type="checkbox" checked={tickedAt(s) >= 0} onChange={() => toggle(s)} />
@@ -185,9 +296,28 @@ export function WordEditor({ seed, mode, onDone, onCancel }: { seed: EditorSeed;
         </div>
       </div>
 
+      {forms.length > 0 && (
+        <fieldset className="senses">
+          <legend>Irregular forms of “{d.word}”: learn them as words of their own too</legend>
+          {forms.map(f => {
+            const has = taken.has(f.value)
+            return (
+              <label key={f.value} className="sense">
+                <input type="checkbox" disabled={has} checked={has || picks.has(f.value)} onChange={e => setPicks(p => { const n = new Set(p); if (e.target.checked) n.add(f.value); else n.delete(f.value); return n })} />
+                <span>
+                  <b>{f.value}</b> <i className="pos">{linkText({ base: d.word, kinds: f.kinds })}</i>
+                  {has && <span className="src">Already in the garden</span>}
+                </span>
+              </label>
+            )
+          })}
+          <p className="help">Each ticked form becomes a word Chris learns, with “{d.word}” and its meaning shown alongside to make the link.</p>
+        </fieldset>
+      )}
+
       <div className="two">
         <div className="field">
-          <label htmlFor="ed-alt">British spellings Chris may type {checkingAlt && <span className="help">(checking…)</span>}</label>
+          <label htmlFor="ed-alt">{link ? 'Other spellings that also count' : 'British spellings Chris may type'} {checkingAlt && <span className="help">(checking…)</span>}</label>
           <input id="ed-alt" className="input" value={altText} onChange={e => setAltText(e.target.value)} placeholder="e.g. harbour" autoCapitalize="none" spellCheck={false} />
         </div>
         <div className="field">
@@ -198,6 +328,7 @@ export function WordEditor({ seed, mode, onDone, onCancel }: { seed: EditorSeed;
       <div className="field">
         <label htmlFor="ed-ex">More example sentences, one per line (for the first meaning)</label>
         <textarea id="ed-ex" className="input" rows={2} value={examples} onChange={e => setExamples(e.target.value)} />
+        {d.sentenceCredit && <p className="help">{d.sentenceCredit}. Change or remove any sentence that does not suit Chris.</p>}
       </div>
       <div className="two">
         <div className="field">
@@ -242,6 +373,7 @@ export function AddWords({ settings }: { settings: Settings }) {
   const [tab, setTab] = useState<'one' | 'list' | 'inbox'>('one')
   const inbox = useLiveQuery(() => db.words.where('status').equals('inbox').toArray(), []) ?? []
   const toast = useToast()
+  const parent = useParentOk()
 
   // one word
   const [text, setText] = useState('')
@@ -257,19 +389,23 @@ export function AddWords({ settings }: { settings: Settings }) {
   // inbox review
   const [reviewing, setReviewing] = useState<Word | null>(null)
 
-  const lookup = async () => {
-    const w = text.trim()
+  /** Shown when the looked-up word is an irregular form of another word. */
+  const [formNote, setFormNote] = useState<{ typed: string; links: FormLink[]; link: FormLink | null } | null>(null)
+
+  const lookup = async (word = text, chosen?: FormLink | null) => {
+    const w = word.trim()
     if (!w) return
+    const link = chosen === undefined ? defaultLink(w) : chosen
+    const links = baseOf(w)
+    setFormNote(links.length ? { typed: w, links, link } : null)
     setBusy(true)
     setError('')
     setSeed(null)
     try {
-      const { data, simple } = await cachedLookup(w)
-      const s = draftFromLookup(w, data, simple, settings, metIn.trim())
-      setSeed({ ...s, notFound: !data && simple.length === 0 })
+      setSeed(await lookupDraft(w, settings, metIn.trim(), link))
     } catch {
       setError('The dictionary could not be reached. Check the connection, or write the meaning yourself below.')
-      setSeed({ draft: { ...blankDraft(w, settings), metIn: metIn.trim() }, senses: [], notFound: true })
+      setSeed({ draft: { ...blankDraft(w, settings), metIn: metIn.trim(), ...(link ? { formOf: link } : {}) }, senses: [], notFound: true })
     } finally {
       setBusy(false)
     }
@@ -286,11 +422,11 @@ export function AddWords({ settings }: { settings: Settings }) {
       if (await findWordByText(word)) {
         skipped++
       } else {
+        const link = defaultLink(word)
         let senses: Sense[] = []
-        let draft = { ...blankDraft(word, settings), metIn: context }
+        let draft: WordDraft = { ...blankDraft(word, settings), metIn: context, ...(link ? { formOf: link } : {}) }
         try {
-          const r = await cachedLookup(word)
-          const s = draftFromLookup(word, r.data, r.simple, settings, context)
+          const s = await lookupDraft(word, settings, context, link)
           draft = s.draft
           senses = s.senses
         } catch {
@@ -331,13 +467,28 @@ export function AddWords({ settings }: { settings: Settings }) {
             </div>
             {error && <p className="err">{error}</p>}
           </form>
+          {formNote && !busy && (
+            <div className="row form-switch">
+              {formNote.link ? (
+                <>
+                  <span className="sub">Not what you meant?</span>
+                  <button type="button" className="btn small" onClick={() => void lookup(formNote.typed, null)}>Add “{formNote.typed}” as a plain word</button>
+                </>
+              ) : (
+                <span className="sub">“{formNote.typed}” is also the {formNote.links.map(linkText).join(', and the ')}.</span>
+              )}
+              {formNote.links.filter(l => l.base !== formNote.link?.base).map(l => (
+                <button key={l.base} type="button" className="btn small" onClick={() => void lookup(formNote.typed, l)}>Learn it as the {linkText(l)}</button>
+              ))}
+            </div>
+          )}
           {seed && (
             <WordEditor
-              key={seed.draft.word + seed.senses.length}
+              key={seed.draft.word + seed.senses.length + (seed.draft.formOf?.base ?? '')}
               seed={seed}
               mode="new"
-              onDone={msg => { toast(msg); setSeed(null); setText(''); setMetIn('') }}
-              onCancel={() => setSeed(null)}
+              onDone={msg => { toast(msg); setSeed(null); setFormNote(null); setText(''); setMetIn('') }}
+              onCancel={() => { setSeed(null); setFormNote(null) }}
             />
           )}
         </>
@@ -375,7 +526,7 @@ export function AddWords({ settings }: { settings: Settings }) {
                 </div>
                 <div className="row">
                   <button type="button" className="btn small primary" onClick={() => setReviewing(w)}>Review</button>
-                  <ConfirmButton className="btn small" label="Remove" confirmLabel="Remove word" onConfirm={() => void deleteWord(w.id)} />
+                  <ConfirmButton className="btn small" label="Remove" confirmLabel="Remove word" onConfirm={() => parent.ask(`remove “${w.word}”`, () => void deleteWord(w.id))} />
                 </div>
               </div>
             ))
@@ -395,6 +546,7 @@ export function AddWords({ settings }: { settings: Settings }) {
           </div>
         </div>
       )}
+      {parent.question}
     </section>
   )
 }

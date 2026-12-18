@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto'
 import { beforeEach, describe, expect, it } from 'vitest'
-import { addWord, db, deleteWord, eraseEverything, recordAnswer, updateWord, type SyncRec } from '../src/lib/db'
+import { addWord, db, deleteWord, eraseEverything, finishPomodoro, stageAnswer, startPomodoro, updateWord, type SyncRec } from '../src/lib/db'
 import { blankDraft } from '../src/lib/drafts'
 import { P, parseRow, reviveData, textPieces, wordProperties, type NotionPage, type RemoteRow } from '../src/lib/notionSchema'
 import { planSync, runSync, setLink, type LocalItem, type RowStore } from '../src/lib/notionSync'
@@ -195,7 +195,9 @@ describe('runSync', () => {
     expect(notion.calls).toEqual(['list'])
 
     // A review changes the schedule, which is sent.
-    await recordAnswer({ cardId: `${id}:see`, grade: 3, correct: true, graded: true, answer: 'embroidery', ms: 3000, hints: 0, format: 'choice', now: new Date() })
+    const p = await startPomodoro(15)
+    await stageAnswer(p.id, (await db.cards.get(`${id}:see`))!, { grade: 3, correct: true, graded: true, answer: 'embroidery', ms: 3000, hints: 0, format: 'choice' }, 1)
+    await finishPomodoro(p.id)
     const page = (await db.sync.get(id))!.pageId
     notion.calls = []
     await runSync(notion, { lookup: noLookup })
@@ -222,12 +224,14 @@ describe('runSync', () => {
     const page = (await db.sync.get(id))!.pageId
     notion.pages.get(page)!.properties![P.status] = { select: { name: 'Paused' } }
     notion.pages.set('typed', { id: 'typed', properties: { [P.word]: { title: [{ plain_text: 'meadow' }] }, [P.meaning]: { rich_text: [{ plain_text: 'a field of grass' }] } } })
-    const r = await runSync(notion, { lookup: noLookup })
+    // review: words typed into Notion also get example sentences that use them
+    const r = await runSync(notion, { lookup: noLookup, sentences: async w => (w === 'meadow' ? ['Cows ate grass in the meadow.', 'It is sunny.'] : []) })
     expect(r).toMatchObject({ received: 1, added: 1, failed: 0 })
     expect((await db.words.get(id))!.status).toBe('paused')
     const meadow = (await db.words.toArray()).find(w => w.word === 'meadow')!
     expect(meadow.status).toBe('inbox')
     expect(meadow.definition).toBe('a field of grass')
+    expect(meadow.examples).toEqual(['Cows ate grass in the meadow.'])
     expect(parseRow(notion.pages.get('typed')!).wordId).toBe(meadow.id)
     expect(parseRow(notion.pages.get('typed')!).status).toBe('inbox')
 

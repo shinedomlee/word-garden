@@ -6,15 +6,27 @@
  *   - type a new word into an empty row → it arrives in the Inbox here;
  *   - change Status (Learning / Paused / Inbox) → the word follows here.
  * Removing a word happens in the app; a row deleted only in Notion is written again from this device.
+ * The parent password has a row of its own, which is not a word (see parentLock.ts).
  */
-import { addWord, cachedLookup, db, getSettings, type SyncRec } from './db'
-import { blankDraft, draftFromLookup } from './drafts'
+import { addMissingCards, addWord, cachedLookup, db, getSettings, type SyncRec } from './db'
+import { blankDraft, draftFromLookup, withExamples } from './drafts'
+import { fetchSentences } from './sentences'
 import { withPrimary } from './meanings'
-import { createPage, NotionError, queryAll, trashPage, updatePage, type DatabaseLink, type NotionClient } from './notion'
-import { parseRow, wordProperties, type NotionPage, type RemoteRow } from './notionSchema'
+import { createPage, ensureColumns, NotionError, queryAll, trashPage, updatePage, type DatabaseLink, type NotionClient } from './notion'
+import { parseLockRow, parseRow, wordProperties, type LockRow, type NotionPage, type RemoteRow } from './notionSchema'
+import { forgetLock, getLockCopy, mirrorLock, type LockCopy } from './parentLock'
 import type { CardRec, Sense, Settings, Word, WordStatus } from './types'
 
 /* ---------- plan (pure) ---------- */
+
+/**
+ * A word's cards after pulling its row: the row's cards, plus this device's cards for directions the
+ * row has none of (a row written by an older app has no Use-it card; it must not wipe this one's).
+ */
+export function mergeCards(remote: CardRec[], local: CardRec[]): CardRec[] {
+  const have = new Set(remote.map(c => c.direction))
+  return [...remote, ...local.filter(c => !have.has(c.direction))]
+}
 
 export interface LocalItem { word: Word; cards: CardRec[] }
 
@@ -112,14 +124,24 @@ export function planSync(locals: Map<string, LocalItem>, recs: Map<string, SyncR
 /* ---------- run ---------- */
 
 export interface RowStore {
+  /** Get the database ready (add missing columns). Optional. */
+  prepare?(): Promise<void>
   list(): Promise<NotionPage[]>
   create(properties: Record<string, unknown>): Promise<string>
   update(pageId: string, properties: Record<string, unknown>): Promise<void>
   trash(pageId: string): Promise<void>
 }
 
+/** Databases whose columns were checked since the app opened. */
+const checked = new Set<string>()
+
 export function notionStore(c: NotionClient, link: DatabaseLink): RowStore {
   return {
+    prepare: async () => {
+      if (checked.has(link.dataSourceId)) return
+      await ensureColumns(c, link.dataSourceId)
+      checked.add(link.dataSourceId)
+    },
     list: () => queryAll(c, link.dataSourceId),
     create: async props => (await createPage(c, link.dataSourceId, props)).id,
     update: async (id, props) => void (await updatePage(c, id, props)),
@@ -144,8 +166,12 @@ export async function getLink(): Promise<DatabaseLink | null> {
   return ((await db.kv.get('notion'))?.value as NotionLinkState | undefined)?.link ?? null
 }
 export async function setLink(link: DatabaseLink | null): Promise<void> {
-  if (link) await db.kv.put({ key: 'notion', value: { link } satisfies NotionLinkState })
-  else await db.kv.delete('notion')
+  await db.transaction('rw', db.kv, async () => {
+    // The parent password belongs to the database.
+    if ((await getLink())?.dataSourceId !== link?.dataSourceId) await forgetLock()
+    if (link) await db.kv.put({ key: 'notion', value: { link } satisfies NotionLinkState })
+    else await db.kv.delete('notion')
+  })
 }
 /** Forget which rows hold which words, e.g. after the database was removed. */
 export async function clearSyncRecords(): Promise<void> {
@@ -163,6 +189,8 @@ async function setStatus(patch: Partial<SyncStatus>): Promise<void> {
 export interface RunOptions {
   /** Dictionary lookup for words typed into Notion; defaults to the cached app lookup. */
   lookup?: (word: string) => Promise<{ data: Parameters<typeof draftFromLookup>[1]; simple: Sense[] }>
+  /** Example sentences for words typed into Notion; defaults to Tatoeba through the app's server. */
+  sentences?: (word: string) => Promise<string[]>
 }
 
 async function loadLocal(id: string): Promise<LocalItem | null> {
@@ -184,8 +212,9 @@ async function pullRow(row: RemoteRow): Promise<void> {
   const d = row.data!
   await db.transaction('rw', db.words, db.cards, db.sync, async () => {
     await db.words.put(d.word)
+    const local = await db.cards.where('wordId').equals(d.word.id).toArray()
     await db.cards.where('wordId').equals(d.word.id).delete()
-    await db.cards.bulkPut(d.cards)
+    await db.cards.bulkPut(mergeCards(d.cards, local))
     await db.sync.put({ wordId: d.word.id, pageId: row.pageId, version: d.word.updatedAt.getTime() })
   })
 }
@@ -204,7 +233,22 @@ async function importRow(row: RemoteRow, settings: Settings, opts: RunOptions): 
     // Offline or not in the dictionary: a parent fills it in from the Inbox.
   }
   if (row.meaning) draft = withPrimary({ ...draft, meanings: [{ pos: draft.meanings?.[0]?.pos ?? '', definition: row.meaning, originalDefinition: row.meaning, example: draft.meanings?.[0]?.example }] })
+  draft = withExamples(draft, await (opts.sentences ?? fetchSentences)(row.title))
   return addWord({ ...draft, metIn: row.metIn || draft.metIn, tags: row.tags, senses }, 'inbox')
+}
+
+/** Reads every row: the words, and the parent password, whose copy here is updated at once. lock: that copy when the sync began. */
+async function readRows(store: RowStore, lock: LockCopy | null): Promise<RemoteRow[]> {
+  const words: RemoteRow[] = []
+  const locks: LockRow[] = []
+  for (const page of await store.list()) {
+    if (page.in_trash) continue
+    const lockRow = parseLockRow(page)
+    if (lockRow) locks.push(lockRow)
+    else words.push(parseRow(page))
+  }
+  await mirrorLock(locks, lock)
+  return words
 }
 
 let running: Promise<SyncSummary> | null = null
@@ -220,7 +264,9 @@ async function doSync(store: RowStore, opts: RunOptions): Promise<SyncSummary> {
   await setStatus({ state: 'running', message: undefined, progress: { done: 0, total: 0 } })
   try {
     const settings = await getSettings()
-    const rows = (await store.list()).filter(p => !p.in_trash).map(parseRow)
+    const lock = await getLockCopy()
+    await store.prepare?.()
+    const rows = await readRows(store, lock)
     const [words, cards, recs] = await Promise.all([db.words.toArray(), db.cards.toArray(), db.sync.toArray()])
     const cardsBy = new Map<string, CardRec[]>()
     for (const c of cards) cardsBy.set(c.wordId, [...(cardsBy.get(c.wordId) ?? []), c])
@@ -265,6 +311,8 @@ async function doSync(store: RowStore, opts: RunOptions): Promise<SyncSummary> {
       }
       if (a.kind !== 'link' && a.kind !== 'forget') await setStatus({ progress: { done: ++done, total: work.length } })
     }
+    // A word new to this device, written by an older app, may lack a direction's card.
+    if (summary.received) await addMissingCards()
     await setStatus(
       summary.failed
         ? { state: 'error', message: `${summary.failed} ${summary.failed === 1 ? 'word' : 'words'} could not sync: ${summary.firstError}`, progress: undefined, summary }

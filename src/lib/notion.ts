@@ -3,6 +3,7 @@
  * Requests go one at a time, about three a second, which is Notion's rate limit.
  */
 import { databaseProperties, REQUIRED, type NotionPage } from './notionSchema'
+import { APP_HEADER, isJsonResponse } from './shared'
 
 export interface Account {
   workspace: { id: string; name: string | null; icon: string | null }
@@ -24,13 +25,13 @@ export class NotionError extends Error {
   }
 }
 
-const CSRF = { 'x-word-garden': '1' }
+const CSRF = { [APP_HEADER]: '1' }
 export const SIGN_IN_URL = '/api/auth/login'
 
 export async function fetchServerState(fetchFn: typeof fetch = fetch): Promise<ServerState> {
   try {
     const res = await fetchFn('/api/auth/me', { cache: 'no-store' })
-    if (!res.ok || !(res.headers.get('Content-Type') ?? '').includes('application/json')) return { kind: 'unavailable' }
+    if (!res.ok || !isJsonResponse(res)) return { kind: 'unavailable' }
     const me = (await res.json()) as { configured: boolean; connected: boolean } & Partial<Account>
     if (!me.configured) return { kind: 'not_configured' }
     if (!me.connected || !me.workspace || !me.user) return { kind: 'signed_out' }
@@ -173,12 +174,17 @@ export async function createDatabase(c: NotionClient, parentPageId: string, titl
   return { databaseId: db.id, dataSourceId: ds.id, title: titleOf(db.title) || title, url: db.url ?? '', workspaceId }
 }
 
-/** Use an existing database: add any columns it is missing and look up its web address. */
-export async function prepareDatabase(c: NotionClient, link: DatabaseLink): Promise<DatabaseLink> {
-  const ds = await c.request<RawDataSource>('GET', `data_sources/${link.dataSourceId}`)
+/** Add any columns the database is missing (for databases made by an older version of the app). */
+export async function ensureColumns(c: NotionClient, dataSourceId: string): Promise<void> {
+  const ds = await c.request<RawDataSource>('GET', `data_sources/${dataSourceId}`)
   const have = ds.properties ?? {}
   const missing = Object.fromEntries(Object.entries(databaseProperties()).filter(([k]) => !(k in have)))
-  if (Object.keys(missing).length) await c.request('PATCH', `data_sources/${link.dataSourceId}`, { properties: missing })
+  if (Object.keys(missing).length) await c.request('PATCH', `data_sources/${dataSourceId}`, { properties: missing })
+}
+
+/** Use an existing database: add any columns it is missing and look up its web address. */
+export async function prepareDatabase(c: NotionClient, link: DatabaseLink): Promise<DatabaseLink> {
+  await ensureColumns(c, link.dataSourceId)
   const db = await c.request<RawDatabase>('GET', `databases/${link.databaseId}`)
   return { ...link, title: titleOf(db.title) || link.title, url: db.url ?? link.url }
 }

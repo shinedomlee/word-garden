@@ -5,6 +5,8 @@
 import { reviveFsrsCard } from './fsrs'
 import { meaningsOf } from './meanings'
 import { stageOf, STAGES } from './stats'
+import { linkText } from './irregular'
+import type { LockRecord } from './parentLock'
 import { DIRECTION_LABEL, DIRECTIONS, type CardRec, type Settings, type Word, type WordStatus } from './types'
 import { dayKey } from './util'
 
@@ -18,12 +20,14 @@ export const P = {
   hear: `${DIRECTION_LABEL.hear} (days)`,
   see: `${DIRECTION_LABEL.see} (days)`,
   recall: `${DIRECTION_LABEL.recall} (days)`,
+  use: `${DIRECTION_LABEL.use} (days)`,
   reviews: 'Reviews',
   forgotten: 'Forgotten',
   addedBy: 'Added by',
   addedOn: 'Added on',
   metIn: 'Met in',
   tags: 'Tags',
+  formOf: 'Irregular form of',
   updated: 'Updated',
   id: 'Word ID',
   data: 'App data',
@@ -46,12 +50,14 @@ export function databaseProperties(): Record<string, unknown> {
     [P.hear]: num,
     [P.see]: num,
     [P.recall]: num,
+    [P.use]: num,
     [P.reviews]: num,
     [P.forgotten]: num,
     [P.addedBy]: { rich_text: {} },
     [P.addedOn]: { date: {} },
     [P.metIn]: { rich_text: {} },
     [P.tags]: { multi_select: { options: [] } },
+    [P.formOf]: { rich_text: {} },
     [P.updated]: { date: {} },
     [P.id]: { rich_text: {} },
     [P.data]: { rich_text: {} },
@@ -109,6 +115,7 @@ export function wordProperties(word: Word, cards: CardRec[], settings: Settings)
     [P.hear]: num(by('hear')?.strengthDays ?? 0),
     [P.see]: num(by('see')?.strengthDays ?? 0),
     [P.recall]: num(by('recall')?.strengthDays ?? 0),
+    [P.use]: num(by('use')?.strengthDays ?? 0),
     [P.reviews]: { number: own.reduce((n, c) => n + c.reps, 0) },
     [P.forgotten]: { number: own.reduce((n, c) => n + c.lapses, 0) },
     [P.addedBy]: rt(word.addedBy),
@@ -116,10 +123,49 @@ export function wordProperties(word: Word, cards: CardRec[], settings: Settings)
     [P.metIn]: rt(word.metIn),
     // Notion option names cannot contain commas.
     [P.tags]: { multi_select: [...new Set(word.tags.map(t => t.replace(/,/g, ' ').trim()).filter(Boolean))].slice(0, 100).map(name => ({ name })) },
+    // "past tense of “go”": an irregular form keeps the link to its base word.
+    [P.formOf]: rt(word.formOf ? linkText(word.formOf) : ''),
     [P.updated]: { date: { start: word.updatedAt.toISOString() } },
     [P.id]: rt(word.id),
     [P.data]: { rich_text: textPieces(json) },
   }
+}
+
+/* ---------- the parent password's row ---------- */
+
+/** In the Word ID column. Copies of the app that do not know this row see an id without a word and leave it alone. */
+export const LOCK_ROW_ID = 'word-garden:parent-lock'
+
+export function lockProperties(record: LockRecord): Record<string, unknown> {
+  return {
+    [P.word]: { title: textPieces('Parent password (delete this row to reset it)') },
+    [P.meaning]: rt('Word Garden asks for this password before Settings open and before a word is removed or paused. The digits are not stored here, only a code made from them.'),
+    [P.id]: rt(LOCK_ROW_ID),
+    [P.data]: rt(asciiJson(record)),
+  }
+}
+
+/** record: null when the row was damaged. */
+export interface LockRow { pageId: string; record: LockRecord | null }
+
+/** A slower hash than this would freeze the password screen. */
+const MAX_ITERATIONS = 10_000_000
+
+function reviveLock(raw: string): LockRecord | null {
+  try {
+    const r = JSON.parse(raw) as LockRecord
+    const ok = r?.v === 1 && typeof r.salt === 'string' && typeof r.hash === 'string' && Number.isInteger(r.iterations) && r.iterations > 0 && r.iterations <= MAX_ITERATIONS && Number.isFinite(r.setAt)
+    return ok ? { v: 1, salt: r.salt, hash: r.hash, iterations: r.iterations, setAt: r.setAt } : null
+  } catch {
+    return null
+  }
+}
+
+/** The parent password in this row, or null when the row is something else. */
+export function parseLockRow(page: NotionPage): LockRow | null {
+  const p = page.properties ?? {}
+  if (plain(p[P.id]?.rich_text).trim() !== LOCK_ROW_ID) return null
+  return { pageId: page.id, record: reviveLock(plain(p[P.data]?.rich_text)) }
 }
 
 /* ---------- row → word ---------- */

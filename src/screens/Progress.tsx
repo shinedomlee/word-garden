@@ -1,18 +1,18 @@
 import { useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../lib/db'
-import { doneTodaySet, dueForecast, firstTryRate, practiceDays, slipSummary, stageOf, streak, trickyWords } from '../lib/stats'
+import { doneTodaySet, dueForecast, firstTryRate, practiceDays, slipSummary, stageOf, trickyWords } from '../lib/stats'
 import { SLIP_LABEL } from '../lib/grading'
 import { DIRECTION_LABEL, DIRECTIONS, type Direction, type Settings } from '../lib/types'
 import { addDays } from '../lib/util'
-import { Icon, useNow } from '../ui'
+import { DIRECTION_ICON, Icon, useNow, useStreak } from '../ui'
 
-const DIR_ICON: Record<Direction, string> = { hear: 'ear', see: 'eye', recall: 'bulb' }
-const DIR_SUB: Record<Direction, string> = { hear: 'sound → word', see: 'word → meaning', recall: 'meaning → word' }
+const DIR_SUB: Record<Direction, string> = { hear: 'sound → word', see: 'word → meaning', recall: 'meaning → word', use: 'word → own sentence' }
 const SUGGEST: Record<Direction, string> = {
   hear: 'Add a Watch out note for sound-alikes, and practice saying it slowly.',
   see: 'Add a picture or a contrast word to the meaning.',
   recall: 'Add a memory hook for the spelling, such as one Collar, two Sleeves.',
+  use: 'Read the example sentences together, then make up one about something that happened today.',
 }
 const pct = (x: number | null) => (x === null ? '–' : `${Math.round(x * 100)}%`)
 
@@ -21,6 +21,7 @@ export function Progress({ settings }: { settings: Settings }) {
   const words = useLiveQuery(() => db.words.where('status').anyOf('active', 'paused').toArray(), [])
   const cards = useLiveQuery(() => db.cards.toArray(), [])
   const reviews = useLiveQuery(() => db.reviews.toArray(), [])
+  const streak = useStreak(now)
   if (!words || !cards || !reviews) return null
 
   const active = words.filter(w => w.status === 'active')
@@ -39,7 +40,7 @@ export function Progress({ settings }: { settings: Settings }) {
         <div className="kpi"><span className="l">Words in the garden</span><span className="v">{active.length}</span><span className="d">+{words.filter(w => w.createdAt >= weekAgo).length} this week</span></div>
         <div className="kpi"><span className="l">Mastered</span><span className="v">{mastered}</span><span className="d">90+ days in every direction</span></div>
         <div className="kpi"><span className="l">Right first time</span><span className="v">{pct(rate)}</span><span className="d">Target {target}%</span></div>
-        <div className="kpi"><span className="l">Practice days</span><span className="v">{practiceDays(reviews, now)} of 30</span><span className="d">{streak(reviews, now)}-day streak</span></div>
+        <div className="kpi"><span className="l">Practice days</span><span className="v">{practiceDays(reviews, now)} of 30</span><span className="d">{streak?.days ?? 0}-day streak</span></div>
       </div>
       <div className="two">
         <div className="card">
@@ -54,7 +55,7 @@ export function Progress({ settings }: { settings: Settings }) {
               const low = r !== null && r < settings.targetRecall
               return (
                 <div key={d} className="meter">
-                  <span className="nm"><Icon name={DIR_ICON[d]} className="sm" />{DIRECTION_LABEL[d]} <span>{DIR_SUB[d]}</span></span>
+                  <span className="nm"><Icon name={DIRECTION_ICON[d]} className="sm" />{DIRECTION_LABEL[d]} <span>{DIR_SUB[d]}</span></span>
                   <span className="vl">{pct(r)}{low && <small>below target</small>}</span>
                   <span className="tr" role="img" aria-label={`${DIRECTION_LABEL[d]}: ${pct(r)} right first time, target ${target}%`}>
                     <i className={low ? 'low' : ''} style={{ width: `${(r ?? 0) * 100}%` }} />

@@ -44,6 +44,13 @@ export default defineConfig({
             handler: 'CacheFirst',
             options: { cacheName: 'word-audio', expiration: { maxEntries: 3000 }, cacheableResponse: { statuses: [0, 200] } },
           },
+          {
+            // Natural-voice sounds: the same text always has the same address, so keep each one and play it offline.
+            // Only real sounds are kept; a refusal (signed out, this month's limit) is asked again later.
+            urlPattern: ({ url, sameOrigin }) => sameOrigin && url.pathname === '/api/speech/audio',
+            handler: 'CacheFirst',
+            options: { cacheName: 'speech-audio', expiration: { maxEntries: 5000 }, cacheableResponse: { statuses: [200] } },
+          },
         ],
       },
     }),

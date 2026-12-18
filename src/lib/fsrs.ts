@@ -1,5 +1,5 @@
 import { DefaultScheduler } from 'ts-fsrs'
-import type { Grade } from './types'
+import type { CardRec, Grade } from './types'
 
 export type Scheduler = Awaited<ReturnType<typeof DefaultScheduler>>
 
@@ -62,6 +62,17 @@ export function recallChance(s: Scheduler, c: FsrsCard, now: Date): number {
 
 export function reviewCard(s: Scheduler, c: FsrsCard, grade: Grade, now: Date): FsrsCard {
   return s.review({ card: lib(c), grade, now }).card as unknown as FsrsCard
+}
+
+/**
+ * The card after a graded answer: new schedule, strength and counts. The card given is not changed.
+ * A card answered later than that already (on another device, synced meanwhile) keeps its newer schedule.
+ */
+export function applyReview(s: Scheduler, card: CardRec, grade: Grade, now: Date): CardRec {
+  const before = reviveFsrsCard(card.fsrs)
+  if (before.lastReviewAt && before.lastReviewAt > now) return card
+  const f = reviewCard(s, before, grade, now)
+  return { ...card, fsrs: f, dueAt: new Date(f.dueAt as Date), strengthDays: strengthDays(s, f), reps: f.reps, lapses: f.lapses }
 }
 
 /** Dates come back as strings after a JSON backup; ts-fsrs needs real Date objects. */

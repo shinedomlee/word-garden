@@ -15,6 +15,8 @@ interface SyncCtx {
   link: DatabaseLink | null
   /** The linked database belongs to a different Notion workspace than the one signed in. */
   otherWorkspace: boolean
+  /** Signed in to the account the linked database is in. */
+  canSync: boolean
   status: SyncStatus
   refreshServer: () => Promise<ServerState>
   syncNow: (quiet?: boolean) => Promise<SyncSummary | null>
@@ -54,8 +56,8 @@ export function SyncProvider({ children }: { children: ReactNode }) {
   }, [])
 
   // Latest values for timers and listeners.
-  const live = useRef({ canSync, link, status })
-  live.current = { canSync, link, status }
+  const live = useRef({ canSync, link, status, server })
+  live.current = { canSync, link, status, server }
 
   const syncNow = useCallback(async (quiet = false) => {
     const { canSync: ok, link: l } = live.current
@@ -104,21 +106,22 @@ export function SyncProvider({ children }: { children: ReactNode }) {
       timer = window.setTimeout(() => void syncNow(true), AFTER_CHANGE_MS)
     }
     const off = onLocalChange(() => { if (live.current.canSync) soon() })
-    const online = () => void syncNow(true)
+    // The app may have been opened without a connection: then ask who is signed in first, which starts a sync.
+    const again = () => void (live.current.server.kind === 'unavailable' ? refreshServer() : syncNow(true))
     const visible = () => {
       const last = live.current.status.lastSuccess ? Date.parse(live.current.status.lastSuccess) : 0
-      if (document.visibilityState === 'visible' && Date.now() - last > REFRESH_AFTER_MS) void syncNow(true)
+      if (document.visibilityState === 'visible' && Date.now() - last > REFRESH_AFTER_MS) again()
     }
-    window.addEventListener('online', online)
+    window.addEventListener('online', again)
     document.addEventListener('visibilitychange', visible)
     return () => {
       off()
       window.clearTimeout(timer)
-      window.removeEventListener('online', online)
+      window.removeEventListener('online', again)
       document.removeEventListener('visibilitychange', visible)
     }
-  }, [syncNow])
+  }, [syncNow, refreshServer])
 
-  const value = useMemo<SyncCtx>(() => ({ server, client, link, otherWorkspace, status, refreshServer, syncNow, signOut }), [server, client, link, otherWorkspace, status, refreshServer, syncNow, signOut])
+  const value = useMemo<SyncCtx>(() => ({ server, client, link, otherWorkspace, canSync, status, refreshServer, syncNow, signOut }), [server, client, link, otherWorkspace, canSync, status, refreshServer, syncNow, signOut])
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }

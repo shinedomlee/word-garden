@@ -113,6 +113,13 @@ button.chip { border: 0; cursor: pointer; font-family: inherit; }
 .sync-line.bad { color: var(--bad); }
 .notice { background: var(--sun-soft); border-radius: 14px; padding: 12px 16px; display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
 .notice.green { background: var(--accent-soft); }
+.notice.saved { font-size: 1.05rem; }
+.modal { border: 0; border-radius: 22px; padding: 24px; max-width: min(460px, calc(100vw - 32px)); background: var(--surface); color: inherit; box-shadow: 0 24px 60px rgb(0 0 0 / .28); }
+.modal[open] { display: grid; gap: 14px; }
+.modal::backdrop { background: rgb(0 0 0 / .45); }
+.lock-form { display: grid; gap: 10px; max-width: 340px; }
+.lock-form .help { min-height: 1.4em; margin: 0; }
+.input.digits { -webkit-text-security: disc; letter-spacing: .3em; font-size: 20px; }
 
 .field { display: grid; gap: 6px; min-width: 0; }
 .field > label, .field > .lbl { font-weight: 700; font-size: 14px; color: var(--ink-2); }
@@ -143,6 +150,11 @@ textarea.input { resize: vertical; line-height: 1.4; }
 .legend { list-style: none; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 13.5px; color: var(--ink-2); }
 .legend li { display: flex; align-items: center; gap: 6px; }
 .legend b { color: var(--ink); }
+.forecast { display: grid; gap: 8px; border-top: 1px solid var(--line); padding-top: 12px; margin-top: 2px; }
+.fc { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.fc li { display: grid; gap: 0; min-width: 0; }
+.fc b { font-size: 22px; line-height: 1.2; }
+.fc span { font-size: 13px; color: var(--ink-2); }
 .list { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
 .list li { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; flex-wrap: wrap; }
 .list li span { font-size: 13.5px; color: var(--muted); }
@@ -235,6 +247,25 @@ mark.miss { background: var(--bad); color: var(--on-bad); border-radius: 4px; pa
 .dir-bar .track i { display: block; height: 100%; border-radius: 999px; background: var(--accent); }
 .dir-bar .track i.due { background: var(--sun-mark); }
 .dir-bar .meta { grid-column: 2; font-size: 12.5px; color: var(--muted); }
+/* irregular forms */
+.form-link { display: flex; align-items: baseline; gap: 6px 12px; flex-wrap: wrap; font-weight: 700; color: var(--accent-ink); }
+.chain-sm { font-weight: 400; font-size: 14px; color: var(--muted); }
+.form-of { border: 1px solid var(--sun-mark); background: var(--sun-soft); border-radius: 12px; padding: 10px 14px; display: grid; gap: 4px; }
+.form-switch { margin: -4px 0 4px; }
+/* phrases */
+mark.key { background: var(--sun-soft); color: inherit; border-bottom: 3px solid var(--sun-mark); border-radius: 4px; padding: 0 3px; }
+.gap-text { font-size: 24px; font-weight: 700; line-height: 1.35; }
+.gap-text.sm { font-size: 15px; }
+.slot.space { width: 14px; border: 0; background: none; }
+/* make a sentence */
+.own-sentence { font-size: 19px; resize: vertical; }
+.problems { margin: 0; padding-left: 20px; color: var(--bad); font-size: 15px; }
+.better { display: flex; gap: 8px; align-items: center; font-weight: 700; }
+.verdict-checks { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; font-size: 15px; font-weight: 700; }
+.verdict-checks li { display: flex; gap: 6px; align-items: center; }
+/* accent-ink: the plain green is too light for small text on the feedback colours. */
+.verdict-checks .ok { color: var(--accent-ink); }
+.verdict-checks .no { color: var(--bad); }
 .empty { text-align: center; padding: 32px 16px; color: var(--ink-2); display: grid; gap: 12px; justify-items: center; }
 
 /* ---------- add words ---------- */
@@ -296,8 +327,14 @@ mark.miss { background: var(--bad); color: var(--on-bad); border-radius: 4px; pa
 .set-row:last-child { border-bottom: 0; }
 .set-row > label:first-child, .set-row > .lbl { flex: 1 1 200px; font-weight: 700; font-size: 15px; }
 .set-row input[type=range] { flex: 1 1 160px; accent-color: var(--accent); }
+/* Looks off but stays focusable, so screen readers still read why. */
+.set-row input[aria-disabled=true] { opacity: 0.45; cursor: not-allowed; }
 .set-row output { font-weight: 700; min-width: 2ch; text-align: right; }
+/* Room for the widest value ("60 min"), so the slider does not move under the finger. */
+.set-row output.wide { min-width: 6ch; }
 .set-row select.input, .set-row input.input { flex: 0 1 260px; width: auto; }
+/* Model names are longer than the other choices. */
+.set-row select.input.model { flex-basis: 330px; }
 .checks { display: flex; gap: 14px; flex-wrap: wrap; }
 .checks label { display: flex; gap: 6px; align-items: center; font-size: 15px; }
 input[type=checkbox] { accent-color: var(--accent); width: 18px; height: 18px; }

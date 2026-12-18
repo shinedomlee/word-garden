@@ -10,10 +10,11 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host",
     "test": "vitest run",
-    "deploy": "npm run build && wrangler pages deploy",
+    "deploy": "npm run build && wrangler pages deploy --branch main",
     "icons": "python3 scripts/make-icons.py"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.14.0",
     "dexie": "^4.4.7",
     "dexie-react-hooks": "^4.4.0",
     "hyphen": "^1.14.1",

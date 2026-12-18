@@ -3,7 +3,8 @@ import { checkTyped, classifySlip, lookAlikes, rateChoice, rateTyped } from '../
 import { britishCandidates } from '../src/lib/spelling'
 import { stressIndex, syllabify } from '../src/lib/syllables'
 import { parseFreeDictionary, parseSimpleWikitext } from '../src/lib/dictionary'
-import { clozeOf, whenText } from '../src/lib/util'
+import { whenText } from '../src/lib/util'
+import { clozeOf } from '../src/lib/wordUse'
 import { getScheduler, newFsrsCard, recallChance, reviewCard, reviveFsrsCard, strengthDays } from '../src/lib/fsrs'
 
 describe('typed answers', () => {
